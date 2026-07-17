@@ -14,6 +14,7 @@ dependencies = [
     "faster-whisper>=1.1,<2.0",
     "psycopg[binary]>=3.2,<4.0",
     "pydantic-settings>=2.6,<3.0",
+    "python-multipart>=0.0.18,<1.0",
     "sqlalchemy>=2.0,<3.0",
     "uvicorn[standard]>=0.32,<1.0",
 ]
@@ -39,6 +40,9 @@ src = ["apps", "services", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["apps", "services", "tests"]
 
 [tool.ruff.format]
 quote-style = "double"
