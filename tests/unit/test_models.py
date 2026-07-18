@@ -107,7 +107,7 @@ def test_audio_metadata_positive_constraints(
 
 @pytest.mark.parametrize(
     ("start_time", "end_time"),
-    [(-0.1, 1.0), (0.0, -0.1), (2.0, 1.0)],
+    [(-0.1, 1.0), (0.0, -0.1), (2.0, 1.0), (1.0, 1.0)],
 )
 def test_transcript_timing_constraints(
     db_session: Session,
@@ -142,3 +142,12 @@ def test_transcript_meeting_sequence_is_unique(db_session: Session) -> None:
 
     with pytest.raises(IntegrityError):
         db_session.commit()
+
+
+@pytest.mark.parametrize("text", ["", "   "])
+def test_transcript_text_must_not_be_empty(db_session: Session, text: str) -> None:
+    meeting = make_meeting()
+    db_session.add(meeting)
+    db_session.flush()
+
+    assert_integrity_error(db_session, lambda: make_segment(meeting, text=text))

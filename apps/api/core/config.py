@@ -1,7 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +41,47 @@ class Settings(BaseSettings):
         gt=0,
         validation_alias="MAX_AUDIO_DURATION_SECONDS",
     )
+    whisper_model_size: str = Field(
+        default="small",
+        min_length=1,
+        max_length=100,
+        validation_alias="WHISPER_MODEL_SIZE",
+    )
+    whisper_device: Literal["auto", "cpu", "cuda"] = Field(
+        default="auto",
+        validation_alias="WHISPER_DEVICE",
+    )
+    whisper_compute_type: Literal["auto", "float16", "int8", "int8_float16", "float32"] = Field(
+        default="auto", validation_alias="WHISPER_COMPUTE_TYPE"
+    )
+    whisper_language: str = Field(
+        default="vi",
+        min_length=2,
+        max_length=10,
+        validation_alias="WHISPER_LANGUAGE",
+    )
+    whisper_beam_size: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        validation_alias="WHISPER_BEAM_SIZE",
+    )
+    whisper_model_cache_directory: Path | None = Field(
+        default=None,
+        validation_alias="WHISPER_MODEL_CACHE_DIR",
+    )
+    whisper_timeout_seconds: int = Field(
+        default=1800,
+        gt=0,
+        validation_alias="WHISPER_TIMEOUT_SECONDS",
+    )
+
+    @field_validator("whisper_model_cache_directory", mode="before")
+    @classmethod
+    def empty_cache_directory_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     model_config = SettingsConfigDict(
         env_file=".env",

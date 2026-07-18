@@ -17,13 +17,28 @@ from apps.api.core.config import Settings, get_settings
 from apps.api.core.database import get_db
 from apps.api.core.errors import APIError
 from apps.api.main import app
-from apps.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
+from apps.api.models import (
+    Meeting,
+    MeetingStatus,
+    ProcessingJob,
+    ProcessingJobStatus,
+    TranscriptSegment,
+)
 from services.audio import preprocessing as audio_preprocessing
 from services.audio import upload as audio_upload
 from services.audio.preprocessing import (
     AudioMetadata,
     AudioPreprocessingError,
     PreprocessedAudio,
+)
+from services.stt import workflow as stt_workflow
+from services.stt.dependencies import get_speech_to_text_service
+from services.stt.whisper_service import (
+    RuntimeConfiguration,
+    TranscriptionInferenceError,
+    TranscriptionResult,
+    TranscriptPersistenceError,
+    TranscriptSegmentResult,
 )
 
 
@@ -38,6 +53,31 @@ class ASGITestClient:
                 return await client.post(url, **kwargs)
 
         return asyncio.run(request())
+
+    def get(self, url: str) -> httpx.Response:
+        async def request() -> httpx.Response:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url="http://testserver",
+            ) as client:
+                return await client.get(url)
+
+        return asyncio.run(request())
+
+
+class FakeSpeechToTextService:
+    model_size = "small"
+    runtime = RuntimeConfiguration(device="cpu", compute_type="int8")
+
+    def transcribe(self, _: Path, duration_seconds: float) -> TranscriptionResult:
+        return TranscriptionResult(
+            language="vi",
+            language_probability=0.99,
+            duration_seconds=duration_seconds,
+            segments=[TranscriptSegmentResult(0, 0.0, duration_seconds, "Xin chào mọi người.")],
+            inference_seconds=0.01,
+        )
 
 
 def make_wav() -> bytes:
@@ -95,6 +135,7 @@ def upload_context(
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_speech_to_text_service] = FakeSpeechToTextService
     monkeypatch.setattr(audio_upload, "_probe_audio", accept_valid_audio)
     monkeypatch.setattr(audio_preprocessing.AudioPreprocessor, "preprocess", preprocess)
 
@@ -120,8 +161,10 @@ def test_valid_audio_upload_creates_file_and_database_records(
 
     assert response.status_code == status.HTTP_201_CREATED
     body = response.json()
-    assert body["status"] == "processing"
-    assert body["stage"] == "audio_preprocessed"
+    assert body["status"] == "running"
+    assert body["stage"] == "transcript_completed"
+    assert body["progress"] == 70
+    assert body["transcript_segment_count"] == 1
     assert body["audio"] == {
         "duration_seconds": 0.1,
         "sample_rate": 16000,
@@ -147,8 +190,24 @@ def test_valid_audio_upload_creates_file_and_database_records(
     assert (upload_directory / meeting.audio_path).read_bytes() == valid_audio[extension]
     assert job.meeting_id == meeting.id
     assert job.status is ProcessingJobStatus.RUNNING
-    assert job.stage == "audio_preprocessed"
-    assert job.progress == 30
+    assert job.stage == "transcript_completed"
+    assert job.progress == 70
+
+    transcript_response = client.get(f"/api/v1/meetings/{meeting.id}/transcript")
+    assert transcript_response.status_code == status.HTTP_200_OK
+    assert transcript_response.json() == {
+        "meeting_id": str(meeting.id),
+        "language": "vi",
+        "model": "small",
+        "segments": [
+            {
+                "sequence_number": 0,
+                "start_time": 0.0,
+                "end_time": 0.1,
+                "text": "Xin chào mọi người.",
+            }
+        ],
+    }
 
 
 def test_empty_upload_is_rejected_and_cleaned_up(
@@ -337,3 +396,107 @@ def test_metadata_commit_failure_does_not_return_success_or_leave_processed_file
     assert job.status is ProcessingJobStatus.FAILED
     assert (upload_directory / meeting.audio_path).exists()
     assert not list((upload_directory.parent / "private-processed").glob("*.wav"))
+
+
+def test_unknown_meeting_transcript_returns_404(
+    upload_context: tuple[ASGITestClient, Session, Path],
+) -> None:
+    client, _, _ = upload_context
+    response = client.get("/api/v1/meetings/00000000-0000-0000-0000-000000000000/transcript")
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert response.json()["error"]["code"] == "meeting_not_found"
+
+
+def test_transcript_not_ready_returns_conflict(
+    upload_context: tuple[ASGITestClient, Session, Path],
+) -> None:
+    client, session, _ = upload_context
+    meeting = Meeting(original_filename="pending.wav", audio_path="pending.wav")
+    session.add(meeting)
+    session.commit()
+
+    response = client.get(f"/api/v1/meetings/{meeting.id}/transcript")
+
+    assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json()["error"]["code"] == "transcript_not_ready"
+
+
+def test_failed_inference_marks_job_failed_and_preserves_audio(
+    upload_context: tuple[ASGITestClient, Session, Path],
+    valid_audio: dict[str, bytes],
+) -> None:
+    client, session, upload_directory = upload_context
+
+    class FailingSpeechToTextService(FakeSpeechToTextService):
+        def transcribe(self, _: Path, duration_seconds: float) -> TranscriptionResult:
+            raise TranscriptionInferenceError from RuntimeError("private model path")
+
+    app.dependency_overrides[get_speech_to_text_service] = FailingSpeechToTextService
+    response = client.post(
+        "/api/v1/meetings",
+        files={"file": ("meeting.wav", valid_audio["wav"], "audio/wav")},
+    )
+
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert response.json() == {
+        "error": {
+            "code": "speech_to_text_failed",
+            "message": "Speech-to-text processing failed.",
+        }
+    }
+    assert "private" not in response.text
+    meeting = session.scalar(select(Meeting))
+    job = session.scalar(select(ProcessingJob))
+    assert meeting is not None
+    assert job is not None
+    assert meeting.status is MeetingStatus.FAILED
+    assert job.status is ProcessingJobStatus.FAILED
+    assert job.stage == "speech_to_text"
+    assert job.error_message == (
+        "transcription_inference_failed: Speech-to-text processing failed."
+    )
+    assert (upload_directory / meeting.audio_path).exists()
+    assert (upload_directory.parent / "private-processed" / meeting.processed_audio_path).exists()
+
+
+def test_segment_persistence_failure_rolls_back_partial_transcript(
+    upload_context: tuple[ASGITestClient, Session, Path],
+    valid_audio: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, session, upload_directory = upload_context
+
+    def fail_after_flush(
+        db: Session,
+        *,
+        meeting: Meeting,
+        **_: object,
+    ) -> int:
+        db.add(
+            TranscriptSegment(
+                meeting_id=meeting.id,
+                sequence_number=0,
+                start_time=0.0,
+                end_time=0.1,
+                text="partial",
+            )
+        )
+        db.flush()
+        raise TranscriptPersistenceError
+
+    monkeypatch.setattr(stt_workflow, "replace_transcript", fail_after_flush)
+    response = client.post(
+        "/api/v1/meetings",
+        files={"file": ("meeting.wav", valid_audio["wav"], "audio/wav")},
+    )
+
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert session.scalar(select(func.count()).select_from(TranscriptSegment)) == 0
+    meeting = session.scalar(select(Meeting))
+    job = session.scalar(select(ProcessingJob))
+    assert meeting is not None
+    assert job is not None
+    assert job.status is ProcessingJobStatus.FAILED
+    assert job.stage == "speech_to_text"
+    assert (upload_directory / meeting.audio_path).exists()
+    assert (upload_directory.parent / "private-processed" / meeting.processed_audio_path).exists()

@@ -2,17 +2,33 @@ import asyncio
 import logging
 import time
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from apps.api.core.config import Settings, get_settings
 from apps.api.core.database import get_db
 from apps.api.core.errors import APIError
-from apps.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
-from apps.api.schemas.meetings import AudioMetadataResponse, MeetingUploadResponse
+from apps.api.models import (
+    Meeting,
+    MeetingStatus,
+    ProcessingJob,
+    ProcessingJobStatus,
+    TranscriptSegment,
+)
+from apps.api.schemas.meetings import (
+    AudioMetadataResponse,
+    MeetingTranscriptResponse,
+    MeetingUploadResponse,
+    TranscriptSegmentResponse,
+)
 from services.audio.preprocessing import AudioPreprocessingError, AudioPreprocessor
 from services.audio.upload import store_validated_audio
+from services.stt.dependencies import get_speech_to_text_service
+from services.stt.whisper_service import SpeechToTextError, SpeechToTextService
+from services.stt.workflow import transcribe_processed_meeting
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +40,10 @@ async def create_meeting(
     file: Annotated[UploadFile, File(description="WAV, MP3, or M4A audio")],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    speech_to_text: Annotated[SpeechToTextService, Depends(get_speech_to_text_service)],
     title: Annotated[str | None, Form(max_length=255)] = None,
 ) -> MeetingUploadResponse:
-    """Store, validate, and convert private audio to a canonical WAV."""
+    """Store, validate, canonicalize, and synchronously transcribe private audio."""
 
     try:
         stored_audio = await store_validated_audio(
@@ -166,15 +183,77 @@ async def create_meeting(
         time.monotonic() - started_at,
     )
 
+    try:
+        segment_count = await transcribe_processed_meeting(
+            db=db,
+            meeting=meeting,
+            job=job,
+            settings=settings,
+            speech_to_text=speech_to_text,
+        )
+    except SpeechToTextError as exc:
+        raise APIError(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "speech_to_text_failed",
+            exc.safe_message,
+        ) from exc
+
     return MeetingUploadResponse(
         meeting_id=meeting_id,
         job_id=job_id,
-        status="processing",
-        stage="audio_preprocessed",
+        status="running",
+        stage="transcript_completed",
+        progress=70,
+        transcript_segment_count=segment_count,
         audio=AudioMetadataResponse(
             duration_seconds=metadata.duration_seconds,
             sample_rate=metadata.sample_rate,
             channels=metadata.channels,
             codec=metadata.codec_name,
         ),
+    )
+
+
+@router.get("/{meeting_id}/transcript", response_model=MeetingTranscriptResponse)
+def get_meeting_transcript(
+    meeting_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+) -> MeetingTranscriptResponse:
+    meeting = db.get(Meeting, meeting_id)
+    if meeting is None:
+        raise APIError(
+            status.HTTP_404_NOT_FOUND,
+            "meeting_not_found",
+            "The meeting was not found.",
+        )
+    if meeting.transcription_completed_at is None or not meeting.transcription_model:
+        raise APIError(
+            status.HTTP_409_CONFLICT,
+            "transcript_not_ready",
+            "The transcript is not ready.",
+        )
+    segments = db.scalars(
+        select(TranscriptSegment)
+        .where(TranscriptSegment.meeting_id == meeting.id)
+        .order_by(TranscriptSegment.sequence_number)
+    ).all()
+    if not segments:
+        raise APIError(
+            status.HTTP_409_CONFLICT,
+            "transcript_not_ready",
+            "The transcript is not ready.",
+        )
+    return MeetingTranscriptResponse(
+        meeting_id=meeting.id,
+        language=meeting.language,
+        model=meeting.transcription_model,
+        segments=[
+            TranscriptSegmentResponse(
+                sequence_number=segment.sequence_number,
+                start_time=segment.start_time,
+                end_time=segment.end_time,
+                text=segment.text,
+            )
+            for segment in segments
+        ],
     )

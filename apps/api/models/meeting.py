@@ -1,7 +1,8 @@
+from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, Enum, Float, Integer, String, Uuid
+from sqlalchemy import CheckConstraint, DateTime, Enum, Float, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from apps.api.core.database import Base
@@ -28,6 +29,11 @@ class Meeting(TimestampMixin, Base):
             "audio_channels IS NULL OR audio_channels > 0",
             name="audio_channels_positive",
         ),
+        CheckConstraint(
+            "language_probability IS NULL OR "
+            "(language_probability >= 0 AND language_probability <= 1)",
+            name="language_probability_between_0_and_1",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -40,6 +46,12 @@ class Meeting(TimestampMixin, Base):
     audio_channels: Mapped[int | None] = mapped_column(Integer, nullable=True)
     audio_codec: Mapped[str | None] = mapped_column(String(100), nullable=True)
     language: Mapped[str] = mapped_column(String(10), default="vi", server_default="vi")
+    language_probability: Mapped[float | None] = mapped_column(Float, nullable=True)
+    transcription_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    transcription_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     status: Mapped[MeetingStatus] = mapped_column(
         Enum(
             MeetingStatus,

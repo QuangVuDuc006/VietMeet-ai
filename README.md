@@ -1,31 +1,32 @@
 # VietMeet AI
 
-VietMeet AI is a Vietnamese meeting transcription and intelligence platform. This Sprint 1
-foundation contains the FastAPI service, secure private audio upload, canonical audio
-preprocessing, PostgreSQL and SQLAlchemy configuration, Alembic migration tooling, and test/lint
-setup. Transcription and meeting intelligence features are intentionally deferred.
+VietMeet AI is a Vietnamese meeting transcription and intelligence platform. The current baseline
+contains a FastAPI service, secure private audio upload, canonical audio preprocessing, local
+Vietnamese transcription with faster-whisper, timestamped transcript persistence, PostgreSQL,
+SQLAlchemy, Alembic, and test/lint tooling.
+
+The synchronous MVP pipeline is:
+
+```text
+upload
+-> validation
+-> mono 16 kHz PCM WAV preprocessing
+-> Vietnamese Whisper transcription
+-> timestamped transcript persistence
+```
 
 ## Prerequisites
 
 - Python 3.11
-- Docker and Docker Compose (for the containerized setup)
-- FFmpeg, including the `ffprobe` executable (for local validation and preprocessing)
+- PostgreSQL 16
+- FFmpeg and `ffprobe`
+- Docker and Docker Compose for the containerized setup
 
-Confirm that both local commands are available before starting the API:
-
-```powershell
-ffmpeg -version
-ffprobe -version
-```
-
-The Docker image installs the distribution's compact FFmpeg package, which supplies both
-commands. Missing or incorrectly configured executables produce client-safe errors; subprocess
-output and private storage paths are never returned by the API.
+Confirm the local media tools are available with `ffmpeg -version` and `ffprobe -version`. The
+Docker image installs both. Missing tools produce client-safe errors; subprocess output and private
+paths are not returned by the API.
 
 ## Local setup
-
-Create and activate a virtual environment, install the project with development dependencies,
-and copy the example environment file:
 
 ```powershell
 py -3.11 -m venv .venv
@@ -33,30 +34,19 @@ py -3.11 -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 Copy-Item .env.example .env
-```
-
-On macOS or Linux, activate the environment with `source .venv/bin/activate` and copy the file
-with `cp .env.example .env`.
-
-Start PostgreSQL, apply migrations, and run the API:
-
-```powershell
 docker compose up -d db
 alembic upgrade head
 uvicorn apps.api.main:app --reload
 ```
 
-`DATABASE_URL` is the single source of truth for both the application and Alembic. It must be a
-SQLAlchemy URL using psycopg 3, such as
-`postgresql+psycopg://user:password@localhost:5432/vietmeet`.
+On macOS or Linux, activate with `source .venv/bin/activate` and copy the environment file with
+`cp .env.example .env`. `DATABASE_URL` is the single source of truth for the API and Alembic and
+must use the psycopg 3 SQLAlchemy driver.
 
-The API is available at <http://localhost:8000>. Its health endpoint is
-<http://localhost:8000/health>, and interactive API documentation is at
-<http://localhost:8000/docs>.
+The API is at <http://localhost:8000>, health is at <http://localhost:8000/health>, and interactive
+documentation is at <http://localhost:8000/docs>.
 
-## Audio upload
-
-Create a meeting by sending private audio as multipart form data:
+## Upload and transcript API
 
 ```powershell
 curl.exe -X POST http://localhost:8000/api/v1/meetings `
@@ -64,29 +54,22 @@ curl.exe -X POST http://localhost:8000/api/v1/meetings `
   -F "title=Weekly sync"
 ```
 
-The `file` field is required; `title` is optional and limited to 255 characters. Valid WAV, MP3,
-and M4A files up to 100 MiB are accepted. The application does not rely on the client-provided
-MIME type: it streams the body to private storage under a generated UUID filename, enforces the
-limit during the write, and validates the container and audio stream with `ffprobe`. It then uses
-FFmpeg to generate a WAV containing mono, 16,000 Hz, signed 16-bit little-endian PCM, with video
-streams ignored and metadata stripped. Originals and processed files are private application
-data and are not exposed through a download route.
+The required `file` field accepts WAV, MP3, or M4A up to 100 MiB. The optional title is limited to
+255 characters. The service does not trust MIME types or client filenames: it streams to private
+storage under a UUID key, enforces the limit while writing, verifies the media with `ffprobe`, and
+uses FFmpeg to produce mono, 16,000 Hz, signed 16-bit little-endian PCM with video and metadata
+removed. Only that server-created canonical WAV is eligible for transcription.
 
-Configure storage and validation with `UPLOAD_DIRECTORY`, `PROCESSED_AUDIO_DIR`,
-`MAX_UPLOAD_SIZE_BYTES`, `MAX_AUDIO_DURATION_SECONDS`, `FFMPEG_BINARY`, `FFPROBE_BINARY`, and
-`FFMPEG_TIMEOUT_SECONDS`. Database paths are relative server-generated storage keys, never
-absolute host paths. A single `<meeting UUID>.wav` is regenerated atomically, so repeat processing
-does not accumulate duplicates. The sanitized client filename is retained only as display
-metadata.
-
-A successful upload returns HTTP 201:
+A successful upload returns HTTP 201 after synchronous transcription:
 
 ```json
 {
   "meeting_id": "<uuid>",
   "job_id": "<uuid>",
-  "status": "processing",
-  "stage": "audio_preprocessed",
+  "status": "running",
+  "stage": "transcript_completed",
+  "progress": 70,
+  "transcript_segment_count": 12,
   "audio": {
     "duration_seconds": 123.45,
     "sample_rate": 16000,
@@ -96,24 +79,116 @@ A successful upload returns HTTP 201:
 }
 ```
 
-## Docker Compose
+Fetch the ordered transcript with:
 
-Run the API and PostgreSQL together:
+```powershell
+curl.exe http://localhost:8000/api/v1/meetings/<meeting-uuid>/transcript
+```
+
+`GET /api/v1/meetings/{meeting_id}/transcript` returns 404 for an unknown meeting and 409 with
+`transcript_not_ready` until a complete transcript is committed. It returns the detected language,
+configured model name, and ordered segment timestamps/text. Storage keys, raw model metadata, and
+internal errors are never exposed.
+
+## Speech-to-text configuration
+
+The Whisper model is not loaded at import, startup, or health-check time. The first transcription
+lazily initializes one process-local model and may download weights; later requests reuse it. The
+trusted settings are:
+
+- `WHISPER_MODEL_SIZE` (`tiny`, `base`, `small`, `medium`, `large-v3`, or another compatible model)
+- `WHISPER_DEVICE` (`auto`, `cpu`, or `cuda`)
+- `WHISPER_COMPUTE_TYPE` (`auto`, `float16`, `int8`, `int8_float16`, or `float32`)
+- `WHISPER_LANGUAGE` (defaults to `vi`)
+- `WHISPER_BEAM_SIZE` (defaults to 5)
+- `WHISPER_MODEL_CACHE_DIR` (optional persistent cache location)
+- `WHISPER_TIMEOUT_SECONDS` (defaults to 1800)
+
+The documented local and Compose defaults are `base`, CPU, and `int8`. The optional GPU override
+uses `small`, CUDA, and `float16`, which is appropriate for the target RTX 3050 with 6 GB VRAM.
+GPU support requires a compatible NVIDIA driver and NVIDIA Container Toolkit. It remains optional;
+startup, health, migrations, tests, and the default Compose command do not require it.
+
+The model runs with Vietnamese language selection, segment timestamps, beam search, VAD disabled,
+and word timestamps disabled. Empty text is skipped; all other output is validated for finite,
+monotonic, duration-bounded timestamps before persistence. Confidence remains null because the
+baseline does not invent a calibrated value from Whisper diagnostics.
+
+## Docker Compose, GPU mode, and model cache
+
+CPU mode uses the compact `python:3.11-slim` image and requires no NVIDIA runtime:
 
 ```powershell
 docker compose up --build
-```
-
-To apply the database migration in the Compose environment:
-
-```powershell
 docker compose run --rm api alembic upgrade head
 ```
 
-The initial revision creates `meetings`, `processing_jobs`, and `transcript_segments`. Revision
-`0002_audio_preprocessing` adds the processed storage key and verified audio properties, with
-positive-value constraints. Foreign keys and other constraints continue to enforce job progress,
-transcript timing and confidence, unique segment ordering per meeting, and deletion cascades.
+GPU mode uses the separate `Dockerfile.gpu`, grants the API service all configured GPUs with modern
+Compose `gpus: all` syntax, and includes CUDA 12.3, cuBLAS for CUDA 12, and cuDNN 9:
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.gpu.yml \
+  up --build --force-recreate
+```
+
+Before starting the application, verify that Docker can expose the host GPU through the same pinned
+CUDA runtime image:
+
+```bash
+docker run --rm --gpus all nvidia/cuda:12.3.2-cudnn9-runtime-ubuntu22.04 nvidia-smi
+```
+
+After GPU Compose starts, verify CTranslate2 from inside the API container:
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.gpu.yml \
+  exec api python -c "import ctranslate2; print('CUDA devices:', ctranslate2.get_cuda_device_count())"
+```
+
+Expected output on the target machine is `CUDA devices: 1`. If it remains zero, confirm Docker
+Desktop GPU support, WSL 2 integration, the NVIDIA driver, and NVIDIA Container Toolkit before
+troubleshooting the application.
+
+Validate the effective configurations without starting services:
+
+```bash
+docker compose config
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.gpu.yml \
+  config
+```
+
+Both modes mount the named
+`whisper_model_cache` volume at `/app/model-cache`, so the slower first-use download survives
+container restarts. Model weights are not downloaded during image build and model artifacts are
+ignored by Git. Uploaded originals and processed WAVs remain private under the storage mount.
+
+## Database and job behavior
+
+Revision `0001_initial_database` creates meetings, jobs, and transcript segments. Revision
+`0002_audio_preprocessing` adds the canonical audio key and verified metadata. Revision
+`0003_vietnamese_speech_to_text` adds language probability, model and completion metadata and
+tightens transcript constraints to non-empty text and strictly positive segment durations.
+Segments have a meeting foreign key with deletion cascade, a meeting index, and a unique
+`(meeting_id, sequence_number)` constraint.
+
+Jobs transition as follows without marking the broader intelligence pipeline complete:
+
+```text
+running / audio_preprocessed / 30
+-> running / speech_to_text / 40
+-> running / transcript_completed / 70
+```
+
+Inference and validation happen outside a database transaction. A rerun then replaces all segments
+and updates metadata/job state in one transaction. Failed inference leaves an existing transcript
+untouched; failed persistence rolls back the replacement. Original and processed audio are
+preserved on transcription failure.
 
 ## Quality checks
 
@@ -121,20 +196,16 @@ transcript timing and confidence, unique segment ordering per meeting, and delet
 ruff check .
 ruff format --check .
 pytest
+git diff --check
 ```
 
-The portable model and upload tests use an isolated in-memory SQLite database and temporary
-upload directories. They cover SQL-standard constraints, ORM behavior, streaming limits,
-filename safety, atomic preprocessing, metadata parsing, cleanup, failure state, and transaction
-rollback. Real FFmpeg tests generate short fixtures at runtime and skip cleanly when the local
-tools or a fixture encoder are unavailable. The SQLite tests do not represent PostgreSQL-specific
-coverage; run migrations and a real upload against the Compose PostgreSQL service before release
-validation.
+Tests use in-memory SQLite, temporary storage, generated media fixtures, and injected fake Whisper
+outputs. Default tests never instantiate or download a real model. Real FFmpeg tests skip when the
+local tools are unavailable. PostgreSQL migrations and a real upload should also be exercised via
+Compose before release.
 
-## Current scope
+## Current limitations
 
-The current pipeline is `upload -> validation -> canonical WAV preprocessing`. Preprocessing runs
-synchronously for this MVP and leaves the job in the `running` state at the `audio_preprocessed`
-stage (30%); it does not mark transcription complete. This MVP does not implement speech-to-text,
-normalization, silence removal, VAD, chunking, Redis, background jobs, speaker diarization, a
-frontend, or meeting summarization.
+This baseline does not include speaker diarization, VAD, summary generation, action items,
+background processing, live transcription, Redis, Celery, fine-tuning, authentication, production
+deployment, or a frontend.

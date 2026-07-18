@@ -39,3 +39,7 @@ storage/processed/*
 *.db
 *.sqlite3
 /models/
+/model-cache/
+/checkpoints/
+*.bin
+*.safetensors

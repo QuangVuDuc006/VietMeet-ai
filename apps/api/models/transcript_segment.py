@@ -15,7 +15,8 @@ class TranscriptSegment(Base):
     __table_args__ = (
         CheckConstraint("start_time >= 0", name="start_time_non_negative"),
         CheckConstraint("end_time >= 0", name="end_time_non_negative"),
-        CheckConstraint("end_time >= start_time", name="end_time_after_start_time"),
+        CheckConstraint("end_time > start_time", name="end_time_after_start_time"),
+        CheckConstraint("length(trim(text)) > 0", name="text_non_empty"),
         CheckConstraint(
             "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
             name="confidence_between_0_and_1",

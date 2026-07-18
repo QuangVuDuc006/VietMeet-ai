@@ -11,6 +11,13 @@ services:
       FFMPEG_BINARY: ffmpeg
       FFPROBE_BINARY: ffprobe
       FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-300}
+      WHISPER_MODEL_SIZE: base
+      WHISPER_DEVICE: cpu
+      WHISPER_COMPUTE_TYPE: int8
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-vi}
+      WHISPER_BEAM_SIZE: ${WHISPER_BEAM_SIZE:-5}
+      WHISPER_MODEL_CACHE_DIR: /app/model-cache
+      WHISPER_TIMEOUT_SECONDS: ${WHISPER_TIMEOUT_SECONDS:-1800}
     ports:
       - "8000:8000"
     depends_on:
@@ -18,6 +25,7 @@ services:
         condition: service_healthy
     volumes:
       - ./storage:/app/storage
+      - whisper_model_cache:/app/model-cache
 
   db:
     image: postgres:16-alpine
@@ -37,3 +45,4 @@ services:
 
 volumes:
   postgres_data:
+  whisper_model_cache:

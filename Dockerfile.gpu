@@ -1,0 +1,45 @@
+FROM nvidia/cuda:12.3.2-cudnn9-runtime-ubuntu22.04 AS cuda-runtime
+
+FROM python:3.11-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    LD_LIBRARY_PATH=/usr/local/cuda/lib64
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=cuda-runtime \
+    /usr/local/cuda-12.3/targets/x86_64-linux/lib/libcublas*.so* \
+    /usr/local/cuda/lib64/
+COPY --from=cuda-runtime \
+    /usr/local/cuda-12.3/targets/x86_64-linux/lib/libcudart*.so* \
+    /usr/local/cuda/lib64/
+COPY --from=cuda-runtime \
+    /usr/lib/x86_64-linux-gnu/libcudnn*.so* \
+    /usr/local/cuda/lib64/
+COPY --from=cuda-runtime \
+    /NGC-DL-CONTAINER-LICENSE \
+    /usr/share/licenses/nvidia-cuda/NGC-DL-CONTAINER-LICENSE
+
+RUN ldconfig /usr/local/cuda/lib64 \
+    && python --version \
+    && ffmpeg -version \
+    && ffprobe -version
+
+COPY pyproject.toml README.md ./
+COPY alembic.ini ./
+COPY apps ./apps
+COPY migrations ./migrations
+COPY services ./services
+
+RUN pip install --no-cache-dir .
+
+EXPOSE 8000
+
+CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
