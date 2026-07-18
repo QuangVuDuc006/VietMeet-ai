@@ -7,6 +7,8 @@ WORKDIR /app
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ffmpeg \
+    && ffmpeg -version \
+    && ffprobe -version \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml README.md ./

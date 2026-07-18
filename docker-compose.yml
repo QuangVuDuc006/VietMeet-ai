@@ -5,8 +5,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vietmeet}:${POSTGRES_PASSWORD:-vietmeet}@db:5432/${POSTGRES_DB:-vietmeet}
       UPLOAD_DIRECTORY: /app/storage/uploads
+      PROCESSED_AUDIO_DIR: /app/storage/processed
       MAX_UPLOAD_SIZE_BYTES: ${MAX_UPLOAD_SIZE_BYTES:-104857600}
+      MAX_AUDIO_DURATION_SECONDS: ${MAX_AUDIO_DURATION_SECONDS:-14400}
+      FFMPEG_BINARY: ffmpeg
       FFPROBE_BINARY: ffprobe
+      FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-300}
     ports:
       - "8000:8000"
     depends_on:

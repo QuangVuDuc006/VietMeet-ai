@@ -20,6 +20,10 @@ def test_upload_settings_load_from_environment(monkeypatch, tmp_path: Path) -> N
     monkeypatch.setenv("UPLOAD_DIRECTORY", str(upload_directory))
     monkeypatch.setenv("MAX_UPLOAD_SIZE_BYTES", "2048")
     monkeypatch.setenv("FFPROBE_BINARY", "custom-ffprobe")
+    monkeypatch.setenv("FFMPEG_BINARY", "custom-ffmpeg")
+    monkeypatch.setenv("FFMPEG_TIMEOUT_SECONDS", "42")
+    monkeypatch.setenv("PROCESSED_AUDIO_DIR", str(tmp_path / "processed"))
+    monkeypatch.setenv("MAX_AUDIO_DURATION_SECONDS", "7200")
     get_settings.cache_clear()
 
     try:
@@ -27,5 +31,9 @@ def test_upload_settings_load_from_environment(monkeypatch, tmp_path: Path) -> N
         assert settings.upload_directory == upload_directory
         assert settings.max_upload_size_bytes == 2048
         assert settings.ffprobe_binary == "custom-ffprobe"
+        assert settings.ffmpeg_binary == "custom-ffmpeg"
+        assert settings.ffmpeg_timeout_seconds == 42
+        assert settings.processed_audio_directory == tmp_path / "processed"
+        assert settings.max_audio_duration_seconds == 7200
     finally:
         get_settings.cache_clear()

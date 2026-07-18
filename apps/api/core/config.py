@@ -25,6 +25,21 @@ class Settings(BaseSettings):
         validation_alias="MAX_UPLOAD_SIZE_BYTES",
     )
     ffprobe_binary: str = Field(default="ffprobe", validation_alias="FFPROBE_BINARY")
+    ffmpeg_binary: str = Field(default="ffmpeg", validation_alias="FFMPEG_BINARY")
+    ffmpeg_timeout_seconds: int = Field(
+        default=300,
+        gt=0,
+        validation_alias="FFMPEG_TIMEOUT_SECONDS",
+    )
+    processed_audio_directory: Path = Field(
+        default=Path("storage/processed"),
+        validation_alias="PROCESSED_AUDIO_DIR",
+    )
+    max_audio_duration_seconds: float = Field(
+        default=4 * 60 * 60,
+        gt=0,
+        validation_alias="MAX_AUDIO_DURATION_SECONDS",
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",

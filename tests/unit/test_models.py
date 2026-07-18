@@ -94,6 +94,18 @@ def test_processing_job_progress_constraint(db_session: Session, progress: int) 
 
 
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [("duration_seconds", 0), ("audio_sample_rate", 0), ("audio_channels", -1)],
+)
+def test_audio_metadata_positive_constraints(
+    db_session: Session,
+    field: str,
+    value: float,
+) -> None:
+    assert_integrity_error(db_session, lambda: make_meeting(**{field: value}))
+
+
+@pytest.mark.parametrize(
     ("start_time", "end_time"),
     [(-0.1, 1.0), (0.0, -0.1), (2.0, 1.0)],
 )

@@ -1,25 +1,26 @@
 # VietMeet AI
 
 VietMeet AI is a Vietnamese meeting transcription and intelligence platform. This Sprint 1
-foundation contains the FastAPI service, secure private audio upload, PostgreSQL and SQLAlchemy
-configuration, Alembic migration tooling, and test/lint setup. Audio conversion, transcription,
-and meeting intelligence features are intentionally deferred.
+foundation contains the FastAPI service, secure private audio upload, canonical audio
+preprocessing, PostgreSQL and SQLAlchemy configuration, Alembic migration tooling, and test/lint
+setup. Transcription and meeting intelligence features are intentionally deferred.
 
 ## Prerequisites
 
 - Python 3.11
 - Docker and Docker Compose (for the containerized setup)
-- FFmpeg, including the `ffprobe` executable (for local audio validation)
+- FFmpeg, including the `ffprobe` executable (for local validation and preprocessing)
 
-Confirm that the local probe is available before starting the API:
+Confirm that both local commands are available before starting the API:
 
 ```powershell
+ffmpeg -version
 ffprobe -version
 ```
 
-The Docker image installs FFmpeg automatically. If `ffprobe` is missing or `FFPROBE_BINARY`
-points to an invalid executable, uploads fail with a client-safe internal configuration error;
-the health endpoint remains available.
+The Docker image installs the distribution's compact FFmpeg package, which supplies both
+commands. Missing or incorrectly configured executables produce client-safe errors; subprocess
+output and private storage paths are never returned by the API.
 
 ## Local setup
 
@@ -66,12 +67,17 @@ curl.exe -X POST http://localhost:8000/api/v1/meetings `
 The `file` field is required; `title` is optional and limited to 255 characters. Valid WAV, MP3,
 and M4A files up to 100 MiB are accepted. The application does not rely on the client-provided
 MIME type: it streams the body to private storage under a generated UUID filename, enforces the
-limit during the write, and validates the container and audio stream with `ffprobe`. Uploaded
-files are not mounted as static content or exposed through a download route.
+limit during the write, and validates the container and audio stream with `ffprobe`. It then uses
+FFmpeg to generate a WAV containing mono, 16,000 Hz, signed 16-bit little-endian PCM, with video
+streams ignored and metadata stripped. Originals and processed files are private application
+data and are not exposed through a download route.
 
-Configure storage and validation with `UPLOAD_DIRECTORY`, `MAX_UPLOAD_SIZE_BYTES`, and
-`FFPROBE_BINARY`. `audio_path` stores a filename relative to the configured private upload
-directory, while the sanitized client filename is retained only as meeting metadata.
+Configure storage and validation with `UPLOAD_DIRECTORY`, `PROCESSED_AUDIO_DIR`,
+`MAX_UPLOAD_SIZE_BYTES`, `MAX_AUDIO_DURATION_SECONDS`, `FFMPEG_BINARY`, `FFPROBE_BINARY`, and
+`FFMPEG_TIMEOUT_SECONDS`. Database paths are relative server-generated storage keys, never
+absolute host paths. A single `<meeting UUID>.wav` is regenerated atomically, so repeat processing
+does not accumulate duplicates. The sanitized client filename is retained only as display
+metadata.
 
 A successful upload returns HTTP 201:
 
@@ -79,7 +85,14 @@ A successful upload returns HTTP 201:
 {
   "meeting_id": "<uuid>",
   "job_id": "<uuid>",
-  "status": "pending"
+  "status": "processing",
+  "stage": "audio_preprocessed",
+  "audio": {
+    "duration_seconds": 123.45,
+    "sample_rate": 16000,
+    "channels": 1,
+    "codec": "pcm_s16le"
+  }
 }
 ```
 
@@ -97,9 +110,10 @@ To apply the database migration in the Compose environment:
 docker compose run --rm api alembic upgrade head
 ```
 
-The initial revision creates `meetings`, `processing_jobs`, and `transcript_segments`. Foreign
-keys and check constraints enforce job progress, transcript timing and confidence, unique
-segment ordering per meeting, and deletion cascades.
+The initial revision creates `meetings`, `processing_jobs`, and `transcript_segments`. Revision
+`0002_audio_preprocessing` adds the processed storage key and verified audio properties, with
+positive-value constraints. Foreign keys and other constraints continue to enforce job progress,
+transcript timing and confidence, unique segment ordering per meeting, and deletion cascades.
 
 ## Quality checks
 
@@ -111,11 +125,16 @@ pytest
 
 The portable model and upload tests use an isolated in-memory SQLite database and temporary
 upload directories. They cover SQL-standard constraints, ORM behavior, streaming limits,
-filename safety, cleanup, and transaction rollback; they do not represent PostgreSQL-specific
-coverage. Run migrations and a real upload against the Compose PostgreSQL service before release
+filename safety, atomic preprocessing, metadata parsing, cleanup, failure state, and transaction
+rollback. Real FFmpeg tests generate short fixtures at runtime and skip cleanly when the local
+tools or a fixture encoder are unavailable. The SQLite tests do not represent PostgreSQL-specific
+coverage; run migrations and a real upload against the Compose PostgreSQL service before release
 validation.
 
 ## Current scope
 
-This MVP does not implement audio conversion or normalization, speech-to-text execution, Redis,
-background jobs, speaker diarization, a frontend, or meeting summarization.
+The current pipeline is `upload -> validation -> canonical WAV preprocessing`. Preprocessing runs
+synchronously for this MVP and leaves the job in the `running` state at the `audio_preprocessed`
+stage (30%); it does not mark transcription complete. This MVP does not implement speech-to-text,
+normalization, silence removal, VAD, chunking, Redis, background jobs, speaker diarization, a
+frontend, or meeting summarization.

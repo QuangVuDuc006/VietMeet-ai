@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -175,9 +176,12 @@ async def _probe_audio(path: Path, extension: str, ffprobe_binary: str) -> float
 
     duration = format_data.get("duration")
     try:
-        return float(duration) if duration is not None else None
+        parsed_duration = float(duration) if duration is not None else None
     except (TypeError, ValueError):
         return None
+    if parsed_duration is None or not math.isfinite(parsed_duration) or parsed_duration <= 0:
+        return None
+    return parsed_duration
 
 
 async def store_validated_audio(
