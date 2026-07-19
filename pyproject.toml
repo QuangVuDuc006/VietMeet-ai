@@ -12,6 +12,7 @@ dependencies = [
     "alembic>=1.13,<2.0",
     "fastapi>=0.115,<1.0",
     "faster-whisper>=1.1,<2.0",
+    "jiwer>=4.0,<5.0",
     "psycopg[binary]>=3.2,<4.0",
     "pydantic-settings>=2.6,<3.0",
     "python-multipart>=0.0.18,<1.0",
@@ -27,7 +28,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["apps*", "services*"]
+include = ["apps*", "evaluation*", "services*"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"
@@ -36,13 +37,13 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["apps", "services", "tests"]
+src = ["apps", "evaluation", "scripts", "services", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["apps", "services", "tests"]
+known-first-party = ["apps", "evaluation", "services", "tests"]
 
 [tool.ruff.format]
 quote-style = "double"

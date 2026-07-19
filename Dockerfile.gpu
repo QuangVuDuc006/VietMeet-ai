@@ -37,6 +37,8 @@ COPY alembic.ini ./
 COPY apps ./apps
 COPY migrations ./migrations
 COPY services ./services
+COPY evaluation ./evaluation
+COPY scripts ./scripts
 
 RUN pip install --no-cache-dir .
 

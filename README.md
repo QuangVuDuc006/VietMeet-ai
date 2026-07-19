@@ -2,8 +2,8 @@
 
 VietMeet AI is a Vietnamese meeting transcription and intelligence platform. The current baseline
 contains a FastAPI service, secure private audio upload, canonical audio preprocessing, local
-Vietnamese transcription with faster-whisper, timestamped transcript persistence, PostgreSQL,
-SQLAlchemy, Alembic, and test/lint tooling.
+Vietnamese transcription with faster-whisper, timestamped transcript persistence, a reproducible
+offline STT evaluation runner, PostgreSQL, SQLAlchemy, Alembic, and test/lint tooling.
 
 The synchronous MVP pipeline is:
 
@@ -14,6 +14,21 @@ upload
 -> Vietnamese Whisper transcription
 -> timestamped transcript persistence
 ```
+
+## Vietnamese STT Benchmark
+
+A reproducible 100-sample subset of the VIVOS test split (seed 42) was evaluated with
+faster-whisper `small` on CUDA/`float16`, using language `vi`, beam size 5, and a 0.6-second
+timestamp tolerance.
+
+| Scoring mode | WER | CER |
+| --- | ---: | ---: |
+| Strict | 28.16% | 12.54% |
+| Normalized | 21.75% | 10.67% |
+| Semantic-normalized | 21.13% | 10.01% |
+
+The run achieved a 0.0870 real-time factor across 379.380 seconds of audio, with 32.994 seconds of
+inference and 0 failed samples. See the [detailed benchmark](docs/benchmarks/stt_vivos_baseline.md).
 
 ## Prerequisites
 
@@ -104,8 +119,8 @@ trusted settings are:
 - `WHISPER_MODEL_CACHE_DIR` (optional persistent cache location)
 - `WHISPER_TIMEOUT_SECONDS` (defaults to 1800)
 
-The documented local and Compose defaults are `base`, CPU, and `int8`. The optional GPU override
-uses `small`, CUDA, and `float16`, which is appropriate for the target RTX 3050 with 6 GB VRAM.
+The documented local and Compose defaults are `base`, CPU, and `int8`. The stable GPU override
+uses `base`, CUDA, and `float16` on the target RTX 3050 with 6 GB VRAM.
 GPU support requires a compatible NVIDIA driver and NVIDIA Container Toolkit. It remains optional;
 startup, health, migrations, tests, and the default Compose command do not require it.
 
@@ -167,6 +182,39 @@ Both modes mount the named
 `whisper_model_cache` volume at `/app/model-cache`, so the slower first-use download survives
 container restarts. Model weights are not downloaded during image build and model artifacts are
 ignored by Git. Uploaded originals and processed WAVs remain private under the storage mount.
+
+## Offline STT evaluation
+
+Task 6 adds a persistence-free evaluator under `evaluation/`. It calls the same lazy
+`SpeechToTextService` model adapter as production, but reads raw model segments so timestamp
+integrity can be reported without clamping or repair. It does not create meetings, jobs, or
+transcript rows. VAD and word timestamps remain disabled.
+
+Dataset annotation and setup instructions are in
+`evaluation/datasets/stt_baseline/README.md`. No real audio or reference transcript is bundled.
+After creating and validating the held-out dataset, run the stable GPU configuration with:
+
+```powershell
+python scripts/evaluate_stt.py `
+  --manifest evaluation/datasets/stt_baseline/manifest.jsonl `
+  --model-size base `
+  --device cuda `
+  --compute-type float16 `
+  --language vi `
+  --beam-size 5 `
+  --dataset-version <immutable-version> `
+  --output-dir artifacts/evaluation
+```
+
+Every run writes an isolated directory containing configuration and environment metadata,
+corpus/category metrics, per-sample JSONL, a Markdown report, worst-CER samples, timestamp failures,
+and inference failures. Strict scoring uses NFC, lowercase, and collapsed whitespace. Normalized
+scoring additionally replaces Unicode punctuation with word separators. Corpus WER and CER come
+from corpus edit counts, not averages of sample percentages.
+
+The same command can measure `small/cuda/float16` by changing only `--model-size`. Known timestamp
+problems are reported as structured evaluation output; the runner makes no claim that one model is
+best.
 
 ## Database and job behavior
 

@@ -106,6 +106,27 @@ class TranscriptionResult:
 
 
 @dataclass(frozen=True, slots=True)
+class RawTranscriptSegmentResult:
+    """One model segment before production output validation or timestamp repair."""
+
+    sequence_number: object
+    start: object
+    end: object
+    text: object
+
+
+@dataclass(frozen=True, slots=True)
+class RawTranscriptionResult:
+    """Model output retained exactly enough for offline evaluation diagnostics."""
+
+    language: object
+    language_probability: object
+    duration_seconds: float
+    segments: list[RawTranscriptSegmentResult]
+    inference_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
 class RuntimeConfiguration:
     device: str
     compute_type: str
@@ -249,7 +270,13 @@ class SpeechToTextService:
             self._model = model
             return model
 
-    def transcribe(self, audio_path: Path, duration_seconds: float) -> TranscriptionResult:
+    def transcribe_for_evaluation(
+        self,
+        audio_path: Path,
+        duration_seconds: float,
+    ) -> RawTranscriptionResult:
+        """Run the production model call without validating or clamping model segments."""
+
         if not math.isfinite(duration_seconds):
             self._reject_result(
                 rule="audio_duration_not_finite",
@@ -276,14 +303,34 @@ class SpeechToTextService:
                 vad_filter=False,
                 word_timestamps=False,
             )
-            segments = self._validate_segments(model_segments, duration_seconds)
+            segments = [
+                RawTranscriptSegmentResult(
+                    sequence_number=getattr(segment, "id", segment_index),
+                    start=getattr(segment, "start", None),
+                    end=getattr(segment, "end", None),
+                    text=getattr(segment, "text", None),
+                )
+                for segment_index, segment in enumerate(model_segments)
+            ]
         except SpeechToTextError:
             raise
         except Exception as exc:
             raise TranscriptionInferenceError from exc
         inference_seconds = time.monotonic() - started_at
 
-        raw_language = getattr(info, "language", self.language) or self.language
+        return RawTranscriptionResult(
+            language=getattr(info, "language", self.language),
+            language_probability=getattr(info, "language_probability", None),
+            duration_seconds=duration_seconds,
+            segments=segments,
+            inference_seconds=inference_seconds,
+        )
+
+    def transcribe(self, audio_path: Path, duration_seconds: float) -> TranscriptionResult:
+        raw_result = self.transcribe_for_evaluation(audio_path, duration_seconds)
+        segments = self._validate_segments(raw_result.segments, duration_seconds)
+
+        raw_language = raw_result.language or self.language
         if not isinstance(raw_language, str):
             self._reject_result(
                 rule="language_unsupported_type",
@@ -301,7 +348,7 @@ class SpeechToTextService:
                 audio_duration=duration_seconds,
             )
         probability = self._optional_probability(
-            getattr(info, "language_probability", None),
+            raw_result.language_probability,
             duration_seconds,
         )
         return TranscriptionResult(
@@ -309,7 +356,7 @@ class SpeechToTextService:
             language_probability=probability,
             duration_seconds=duration_seconds,
             segments=segments,
-            inference_seconds=inference_seconds,
+            inference_seconds=raw_result.inference_seconds,
         )
 
     def _optional_probability(

@@ -124,6 +124,18 @@ def test_inference_uses_trusted_vietnamese_baseline_options_and_consumes_generat
     }
 
 
+def test_evaluation_entry_point_preserves_raw_segments_without_clamping(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel([SimpleNamespace(id=7, start=0.0, end=1.4, text="  raw text  ")])
+
+    result = make_service(model).transcribe_for_evaluation(make_audio(tmp_path), 1.0)
+
+    assert result.segments[0].sequence_number == 7
+    assert result.segments[0].end == 1.4
+    assert result.segments[0].text == "  raw text  "
+
+
 @pytest.mark.parametrize(
     "segment",
     [

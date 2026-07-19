@@ -43,3 +43,8 @@ storage/processed/*
 /checkpoints/
 *.bin
 *.safetensors
+
+# Offline evaluation outputs and private reference audio
+artifacts/evaluation/*
+!artifacts/evaluation/.gitkeep
+/evaluation/datasets/stt_baseline/audio/
