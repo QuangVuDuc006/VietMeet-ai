@@ -1,4 +1,7 @@
 import logging
+import math
+import struct
+import wave
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,13 +10,16 @@ from typing import Any
 import numpy as np
 import pytest
 
+from services.stt.contracts import ChunkPolicy, TranscriptionOutcome, VadPolicy
 from services.stt.whisper_service import (
     EmptyTranscriptionError,
     InvalidProcessedAudioPathError,
     InvalidTranscriptionResultError,
     ProcessedAudioMissingError,
+    SpeechToTextError,
     SpeechToTextService,
     TranscriptionInferenceError,
+    TranscriptionResult,
     resolve_processed_audio_path,
     select_runtime,
 )
@@ -21,7 +27,11 @@ from services.stt.whisper_service import (
 
 class FakeModel:
     def __init__(self, segments: list[Any] | None = None, info: Any | None = None) -> None:
-        self.segments = segments or [SimpleNamespace(start=0.0, end=1.0, text="Xin chào")]
+        self.segments = (
+            segments
+            if segments is not None
+            else [SimpleNamespace(start=0.0, end=1.0, text="Xin chào")]
+        )
         self.info = info or SimpleNamespace(language="vi", language_probability=0.97)
         self.calls: list[tuple[str, dict[str, object]]] = []
         self.generator_consumed = False
@@ -39,6 +49,23 @@ class FakeModel:
 def make_audio(tmp_path: Path) -> Path:
     audio = tmp_path / "meeting.wav"
     audio.write_bytes(b"canonical wav")
+    return audio
+
+
+def make_canonical_wav(
+    tmp_path: Path,
+    *,
+    frames: int = 16_000,
+    channels: int = 1,
+    sample_width: int = 2,
+    frame_rate: int = 16_000,
+) -> Path:
+    audio = tmp_path / "canonical.wav"
+    with wave.open(str(audio), "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(sample_width)
+        writer.setframerate(frame_rate)
+        writer.writeframes(b"\x00" * frames * channels * sample_width)
     return audio
 
 
@@ -124,6 +151,705 @@ def test_inference_uses_trusted_vietnamese_baseline_options_and_consumes_generat
     }
 
 
+def test_policy_defaults_and_transcription_result_outcome_are_backward_compatible() -> None:
+    service = make_service(FakeModel())
+
+    assert service.vad_policy == VadPolicy(enabled=False)
+    assert service.chunk_policy == ChunkPolicy(enabled=False)
+    positional = TranscriptionResult("vi", 0.9, 1.0, [], 0.2)
+    keyword = TranscriptionResult(
+        language="vi",
+        language_probability=None,
+        duration_seconds=1.0,
+        segments=[],
+        inference_seconds=0.2,
+    )
+    assert positional.outcome is TranscriptionOutcome.TRANSCRIBED
+    assert keyword.outcome is TranscriptionOutcome.TRANSCRIBED
+
+
+def test_legacy_transcription_reports_progress_only_after_success(tmp_path: Path) -> None:
+    model = FakeModel()
+    progress: list[tuple[int, int]] = []
+
+    result = make_service(model).transcribe(
+        make_audio(tmp_path),
+        1.0,
+        on_progress=lambda completed, total: progress.append((completed, total)),
+    )
+
+    assert result.outcome is TranscriptionOutcome.TRANSCRIBED
+    assert progress == [(1, 1)]
+    assert model.calls[0][1] == {
+        "language": "vi",
+        "beam_size": 5,
+        "vad_filter": False,
+        "word_timestamps": False,
+    }
+
+
+def test_vad_transcription_uses_exact_options_and_reports_progress(tmp_path: Path) -> None:
+    model = FakeModel(
+        [SimpleNamespace(start=0.0, end=1.0, text=" transcript ")],
+        info=SimpleNamespace(language="vi", language_probability=0.8),
+    )
+    progress: list[tuple[int, int]] = []
+    policy = VadPolicy(
+        enabled=True,
+        threshold=0.61,
+        min_speech_duration_ms=125,
+        min_silence_duration_ms=825,
+        speech_pad_ms=225,
+    )
+    audio = make_audio(tmp_path)
+
+    result = make_service(model, vad_policy=policy).transcribe(
+        audio,
+        1.0,
+        on_progress=lambda completed, total: progress.append((completed, total)),
+    )
+
+    assert result.outcome is TranscriptionOutcome.TRANSCRIBED
+    assert [segment.text for segment in result.segments] == ["transcript"]
+    assert progress == [(1, 1)]
+    assert model.calls == [
+        (
+            str(audio),
+            {
+                "language": "vi",
+                "beam_size": 5,
+                "vad_filter": True,
+                "word_timestamps": False,
+                "vad_parameters": {
+                    "threshold": 0.61,
+                    "min_speech_duration_ms": 125,
+                    "min_silence_duration_ms": 825,
+                    "speech_pad_ms": 225,
+                },
+            },
+        )
+    ]
+    assert model.generator_consumed
+
+
+class RaisingInfo:
+    def __init__(self, raising_attribute: str) -> None:
+        self.raising_attribute = raising_attribute
+
+    def __getattribute__(self, name: str) -> object:
+        if name not in {"raising_attribute", "__class__"}:
+            raising_attribute = object.__getattribute__(self, "raising_attribute")
+            if name == raising_attribute:
+                raise RuntimeError(f"private model metadata from {name}")
+        defaults: dict[str, object] = {
+            "language": "vi",
+            "language_probability": 0.9,
+            "duration_after_vad": 0.0,
+        }
+        if name in defaults:
+            return defaults[name]
+        return object.__getattribute__(self, name)
+
+
+@pytest.mark.parametrize(
+    ("segments", "raising_attribute"),
+    [
+        ([SimpleNamespace(start=0.0, end=1.0, text="speech")], "language"),
+        (
+            [SimpleNamespace(start=0.0, end=1.0, text="speech")],
+            "language_probability",
+        ),
+        ([], "duration_after_vad"),
+    ],
+)
+def test_vad_model_info_accessor_errors_are_sanitized_and_do_not_report_progress(
+    tmp_path: Path,
+    segments: list[Any],
+    raising_attribute: str,
+) -> None:
+    model = FakeModel(segments, info=RaisingInfo(raising_attribute))
+    progress: list[tuple[int, int]] = []
+
+    with pytest.raises(TranscriptionInferenceError) as caught:
+        make_service(model, vad_policy=VadPolicy(enabled=True)).transcribe(
+            make_audio(tmp_path),
+            1.0,
+            on_progress=lambda completed, total: progress.append((completed, total)),
+        )
+
+    assert "private" not in str(caught.value)
+    assert raising_attribute not in str(caught.value)
+    assert progress == []
+
+
+def test_vad_does_not_read_duration_after_vad_for_transcript(tmp_path: Path) -> None:
+    model = FakeModel(
+        [SimpleNamespace(start=0.0, end=1.0, text="speech")],
+        info=RaisingInfo("duration_after_vad"),
+    )
+
+    result = make_service(model, vad_policy=VadPolicy(enabled=True)).transcribe(
+        make_audio(tmp_path),
+        1.0,
+    )
+
+    assert result.outcome is TranscriptionOutcome.TRANSCRIBED
+
+
+def test_vad_verified_silence_returns_no_speech(tmp_path: Path) -> None:
+    model = FakeModel(
+        [SimpleNamespace(start=0.0, end=1.0, text=" \n ")],
+        info=SimpleNamespace(
+            language="en",
+            language_probability=np.float32(0.75),
+            duration_after_vad=0.0,
+        ),
+    )
+    progress: list[tuple[int, int]] = []
+
+    result = make_service(model, vad_policy=VadPolicy(enabled=True)).transcribe(
+        make_audio(tmp_path),
+        1.0,
+        on_progress=lambda completed, total: progress.append((completed, total)),
+    )
+
+    assert result == TranscriptionResult(
+        language="vi",
+        language_probability=pytest.approx(0.75),
+        duration_seconds=1.0,
+        segments=[],
+        inference_seconds=pytest.approx(result.inference_seconds),
+        outcome=TranscriptionOutcome.NO_SPEECH,
+    )
+    assert progress == [(1, 1)]
+
+
+def test_vad_speech_but_empty_transcript_remains_an_error(tmp_path: Path) -> None:
+    model = FakeModel(
+        [SimpleNamespace(start=0.0, end=1.0, text="  ")],
+        info=SimpleNamespace(
+            language="vi",
+            language_probability=0.9,
+            duration_after_vad=0.25,
+        ),
+    )
+    progress: list[tuple[int, int]] = []
+
+    with pytest.raises(EmptyTranscriptionError):
+        make_service(model, vad_policy=VadPolicy(enabled=True)).transcribe(
+            make_audio(tmp_path),
+            1.0,
+            on_progress=lambda completed, total: progress.append((completed, total)),
+        )
+
+    assert progress == []
+
+
+@pytest.mark.parametrize(
+    ("info", "rule"),
+    [
+        (SimpleNamespace(language="vi", language_probability=0.9), "duration_after_vad_missing"),
+        (
+            SimpleNamespace(language="vi", language_probability=0.9, duration_after_vad="0"),
+            "duration_after_vad_unsupported_type",
+        ),
+        (
+            SimpleNamespace(
+                language="vi", language_probability=0.9, duration_after_vad=float("nan")
+            ),
+            "duration_after_vad_not_finite",
+        ),
+        (
+            SimpleNamespace(language="vi", language_probability=0.9, duration_after_vad=-0.1),
+            "duration_after_vad_negative",
+        ),
+        (
+            SimpleNamespace(language="vi", language_probability=0.9, duration_after_vad=True),
+            "duration_after_vad_unsupported_type",
+        ),
+        (
+            SimpleNamespace(
+                language="vi", language_probability=0.9, duration_after_vad=float("inf")
+            ),
+            "duration_after_vad_not_finite",
+        ),
+    ],
+)
+def test_vad_empty_transcript_requires_valid_duration_after_vad(
+    tmp_path: Path,
+    info: Any,
+    rule: str,
+) -> None:
+    model = FakeModel([SimpleNamespace(start=0.0, end=1.0, text="")], info=info)
+    progress: list[tuple[int, int]] = []
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(model, vad_policy=VadPolicy(enabled=True)).transcribe(
+            make_audio(tmp_path),
+            1.0,
+            on_progress=lambda completed, total: progress.append((completed, total)),
+        )
+
+    assert caught.value.validation_rule == rule
+    assert str(caught.value) == "The speech-to-text model returned an invalid result."
+    assert progress == []
+
+
+def test_vad_empty_generator_can_be_verified_as_silence(tmp_path: Path) -> None:
+    model = FakeModel(
+        [],
+        info=SimpleNamespace(
+            language="vi",
+            language_probability=0.9,
+            duration_after_vad=0.0,
+        ),
+    )
+
+    result = make_service(model, vad_policy=VadPolicy(enabled=True)).transcribe(
+        make_audio(tmp_path),
+        1.0,
+    )
+
+    assert result.outcome is TranscriptionOutcome.NO_SPEECH
+    assert result.segments == []
+
+
+@pytest.mark.parametrize(
+    ("duration_after_vad", "expected_outcome"),
+    [
+        (1e-6, TranscriptionOutcome.NO_SPEECH),
+        (1.000001e-6, None),
+    ],
+)
+def test_vad_no_speech_tolerance_boundary(
+    tmp_path: Path,
+    duration_after_vad: float,
+    expected_outcome: TranscriptionOutcome | None,
+) -> None:
+    model = FakeModel(
+        [],
+        info=SimpleNamespace(
+            language="vi",
+            language_probability=0.9,
+            duration_after_vad=duration_after_vad,
+        ),
+    )
+    service = make_service(model, vad_policy=VadPolicy(enabled=True))
+    audio = make_audio(tmp_path)
+
+    if expected_outcome is None:
+        with pytest.raises(EmptyTranscriptionError):
+            service.transcribe(audio, 1.0)
+    else:
+        assert service.transcribe(audio, 1.0).outcome is expected_outcome
+
+
+def test_callback_exception_propagates_after_successful_model_result(tmp_path: Path) -> None:
+    model = FakeModel()
+
+    def fail_progress(_completed: int, _total: int) -> None:
+        raise RuntimeError("database progress write failed")
+
+    with pytest.raises(RuntimeError, match="database progress write failed"):
+        make_service(model).transcribe(
+            make_audio(tmp_path),
+            1.0,
+            on_progress=fail_progress,
+        )
+
+    assert model.generator_consumed
+
+
+@pytest.mark.parametrize(
+    ("wav_kwargs", "rule"),
+    [
+        ({"channels": 2}, "wav_channels_not_mono"),
+        ({"sample_width": 1}, "wav_sample_width_not_16_bit"),
+        ({"frame_rate": 8_000}, "wav_sample_rate_not_16000"),
+        ({"frames": 0}, "wav_has_no_frames"),
+    ],
+)
+def test_chunking_rejects_noncanonical_wav_before_model_call(
+    tmp_path: Path,
+    wav_kwargs: dict[str, int],
+    rule: str,
+) -> None:
+    model = FakeModel()
+    audio = make_canonical_wav(tmp_path, **wav_kwargs)
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(model, chunk_policy=ChunkPolicy(enabled=True)).transcribe(audio, 1.0)
+
+    assert caught.value.validation_rule == rule
+    assert str(caught.value) == "The speech-to-text model returned an invalid result."
+    assert model.calls == []
+
+
+def test_chunking_rejects_compressed_or_unsupported_wav_before_model_call(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel()
+    audio = make_canonical_wav(tmp_path)
+    contents = bytearray(audio.read_bytes())
+    contents[20:22] = struct.pack("<H", 3)
+    audio.write_bytes(contents)
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(model, chunk_policy=ChunkPolicy(enabled=True)).transcribe(audio, 1.0)
+
+    assert caught.value.validation_rule == "wav_invalid_or_unsupported"
+    assert model.calls == []
+
+
+def test_chunking_rejects_truncated_wav_before_model_call(tmp_path: Path) -> None:
+    model = FakeModel()
+    audio = make_canonical_wav(tmp_path)
+    audio.write_bytes(audio.read_bytes()[:-2])
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(model, chunk_policy=ChunkPolicy(enabled=True)).transcribe(audio, 1.0)
+
+    assert caught.value.validation_rule == "wav_truncated"
+    assert model.calls == []
+
+
+@pytest.mark.parametrize(
+    ("duration_seconds", "rule"),
+    [
+        (float("nan"), "audio_duration_not_finite"),
+        (0.0, "audio_duration_not_positive"),
+        (1.01, "wav_duration_mismatch"),
+    ],
+)
+def test_chunking_rejects_invalid_or_mismatched_duration_before_model_call(
+    tmp_path: Path,
+    duration_seconds: float,
+    rule: str,
+) -> None:
+    model = FakeModel()
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(model, chunk_policy=ChunkPolicy(enabled=True)).transcribe(
+            make_canonical_wav(tmp_path),
+            duration_seconds,
+        )
+
+    assert caught.value.validation_rule == rule
+    assert model.calls == []
+
+
+def test_chunking_allows_one_frame_duration_rounding(tmp_path: Path) -> None:
+    model = FakeModel()
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    result = service.transcribe(make_canonical_wav(tmp_path), 1.0 + (1 / 16_000))
+
+    assert result.outcome is TranscriptionOutcome.TRANSCRIBED
+    assert len(model.calls) == 1
+
+
+def test_chunking_never_processes_replacement_path_after_wav_reader_is_open(
+    tmp_path: Path,
+) -> None:
+    audio = make_canonical_wav(tmp_path)
+    with wave.open(str(audio), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(16_000)
+        writer.writeframes(b"\x01\x00" * 16_000)
+
+    observed_samples: list[bytes] = []
+
+    class InspectingModel(FakeModel):
+        def transcribe(self, chunk: str, **kwargs: object) -> tuple[Iterator[Any], Any]:
+            with wave.open(chunk, "rb") as reader:
+                observed_samples.append(reader.readframes(reader.getnframes()))
+            return super().transcribe(chunk, **kwargs)
+
+    model = InspectingModel()
+
+    def replace_source_during_model_construction(
+        *_args: object,
+        **_kwargs: object,
+    ) -> FakeModel:
+        replacement = tmp_path / "replacement.wav"
+        with wave.open(str(replacement), "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(16_000)
+            writer.writeframes(b"\x02\x00" * 16_000)
+        try:
+            replacement.replace(audio)
+        except OSError as exc:
+            raise RuntimeError("source replacement rejected") from exc
+        return model
+
+    service = make_service(
+        model,
+        model_factory=replace_source_during_model_construction,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    try:
+        service.transcribe(audio, 1.0)
+    except SpeechToTextError as exc:
+        assert str(tmp_path) not in str(exc)
+
+    assert observed_samples in ([], [b"\x01\x00" * 16_000])
+
+
+@pytest.mark.parametrize(
+    ("raw_end", "expected_clamp_log"),
+    [
+        pytest.param(1.0, False, id="no-overrun"),
+        pytest.param(1.75, True, id="below-one-second"),
+        pytest.param(2.0, True, id="exactly-one-second"),
+    ],
+)
+def test_chunk_timestamp_end_overrun_up_to_one_second_is_clamped_with_diagnostics(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    raw_end: float,
+    expected_clamp_log: bool,
+) -> None:
+    model = FakeModel([SimpleNamespace(start=0.8, end=raw_end, text="final")])
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    with caplog.at_level(logging.INFO, logger="services.stt.whisper_service"):
+        result = service.transcribe(make_canonical_wav(tmp_path), 1.0)
+
+    assert result.segments[0].start_time == 0.8
+    assert result.segments[0].end_time == 1.0
+    boundary_logs = [
+        message for message in caplog.messages if "Chunk timestamp boundary" in message
+    ]
+    assert bool(boundary_logs) is expected_clamp_log
+    if expected_clamp_log:
+        assert f"raw_end_seconds={raw_end}" in boundary_logs[-1]
+        assert "authoritative_boundary_seconds=1.0" in boundary_logs[-1]
+        assert f"overrun_seconds={raw_end - 1.0}" in boundary_logs[-1]
+        assert "clamped=True" in boundary_logs[-1]
+
+
+def test_chunk_timestamp_end_overrun_above_one_second_is_rejected_with_diagnostics(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    model = FakeModel([SimpleNamespace(start=0.8, end=2.0001, text="final")])
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    with (
+        caplog.at_level(logging.INFO, logger="services.stt.whisper_service"),
+        pytest.raises(InvalidTranscriptionResultError) as caught,
+    ):
+        service.transcribe(make_canonical_wav(tmp_path), 1.0)
+
+    assert caught.value.validation_rule == "end_beyond_duration_tolerance"
+    boundary_log = next(
+        message for message in caplog.messages if "Chunk timestamp boundary" in message
+    )
+    assert "raw_end_seconds=2.0001" in boundary_log
+    assert "authoritative_boundary_seconds=1.0" in boundary_log
+    assert "overrun_seconds=1.0001" in boundary_log
+    assert "clamped=False" in boundary_log
+
+
+def test_chunk_exact_one_second_overrun_accepts_frame_derived_float_boundary(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    frame_count = 55_490
+    authoritative_duration = frame_count / 16_000
+    raw_end = authoritative_duration + 1.0
+    assert raw_end - authoritative_duration > 1.0
+    model = FakeModel(
+        [
+            SimpleNamespace(
+                start=authoritative_duration - 0.2,
+                end=raw_end,
+                text="final",
+            )
+        ]
+    )
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=4, overlap_seconds=0),
+    )
+
+    with caplog.at_level(logging.INFO, logger="services.stt.whisper_service"):
+        result = service.transcribe(
+            make_canonical_wav(tmp_path, frames=frame_count),
+            authoritative_duration,
+        )
+
+    assert result.segments[0].end_time == authoritative_duration
+    boundary_log = next(
+        message for message in caplog.messages if "Chunk timestamp boundary" in message
+    )
+    assert f"raw_end_seconds={raw_end}" in boundary_log
+    assert f"authoritative_boundary_seconds={authoritative_duration}" in boundary_log
+    assert f"overrun_seconds={raw_end - authoritative_duration}" in boundary_log
+    assert "clamped=True" in boundary_log
+
+
+def test_chunk_end_one_ulp_above_computed_upper_boundary_is_rejected(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    frame_count = 55_490
+    authoritative_duration = frame_count / 16_000
+    allowed_end = authoritative_duration + 1.0
+    raw_end = math.nextafter(allowed_end, math.inf)
+    model = FakeModel(
+        [
+            SimpleNamespace(
+                start=authoritative_duration - 0.2,
+                end=raw_end,
+                text="final",
+            )
+        ]
+    )
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=4, overlap_seconds=0),
+    )
+
+    with (
+        caplog.at_level(logging.INFO, logger="services.stt.whisper_service"),
+        pytest.raises(InvalidTranscriptionResultError) as caught,
+    ):
+        service.transcribe(
+            make_canonical_wav(tmp_path, frames=frame_count),
+            authoritative_duration,
+        )
+
+    assert caught.value.validation_rule == "end_beyond_duration_tolerance"
+    boundary_log = next(
+        message for message in caplog.messages if "Chunk timestamp boundary" in message
+    )
+    assert f"raw_end_seconds={raw_end}" in boundary_log
+    assert f"overrun_seconds={raw_end - authoritative_duration}" in boundary_log
+    assert "clamped=False" in boundary_log
+
+
+def test_chunk_timestamp_clamp_preserves_monotonic_validation(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel(
+        [
+            SimpleNamespace(start=0.8, end=0.9, text="first"),
+            SimpleNamespace(start=0.95, end=1.2, text="second"),
+        ]
+    )
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    result = service.transcribe(make_canonical_wav(tmp_path), 1.0)
+
+    assert [(segment.start_time, segment.end_time) for segment in result.segments] == [
+        (0.8, 0.9),
+        (0.95, 1.0),
+    ]
+
+
+def test_chunk_final_end_clamp_rejects_duplicate_interval_below_overlap_tolerance(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel(
+        [
+            SimpleNamespace(start=0.95, end=1.0, text="first"),
+            SimpleNamespace(start=0.95, end=1.2, text="final"),
+        ]
+    )
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        service.transcribe(make_canonical_wav(tmp_path), 1.0)
+
+    assert caught.value.validation_rule == "chunk_clamp_duplicate_interval"
+
+
+def test_chunk_timestamp_nonfinal_overrun_is_rejected(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel(
+        [
+            SimpleNamespace(start=0.8, end=1.2, text="not final"),
+            SimpleNamespace(start=0.9, end=1.0, text="final"),
+        ]
+    )
+    service = make_service(
+        model,
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        service.transcribe(make_canonical_wav(tmp_path), 1.0)
+
+    assert caught.value.validation_rule == "end_beyond_duration_tolerance"
+
+
+@pytest.mark.parametrize(
+    ("segments", "rule"),
+    [
+        pytest.param(
+            [SimpleNamespace(start=0.8, end=float("inf"), text="final")],
+            "end_not_finite",
+            id="nonfinite-end",
+        ),
+        pytest.param(
+            [SimpleNamespace(start=-0.1, end=1.2, text="final")],
+            "start_negative",
+            id="negative-start",
+        ),
+        pytest.param(
+            [
+                SimpleNamespace(start=0.6, end=0.7, text="first"),
+                SimpleNamespace(start=0.5, end=1.2, text="final"),
+            ],
+            "start_before_previous_start",
+            id="decreasing-start",
+        ),
+        pytest.param(
+            [
+                SimpleNamespace(start=0.8, end=1.0, text="first"),
+                SimpleNamespace(start=0.8, end=1.2, text="final"),
+            ],
+            "chunk_clamp_duplicate_interval",
+            id="duplicate-timestamp",
+        ),
+    ],
+)
+def test_chunk_final_end_clamp_does_not_mask_hostile_timestamps(
+    tmp_path: Path,
+    segments: list[Any],
+    rule: str,
+) -> None:
+    service = make_service(
+        FakeModel(segments),
+        chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+    )
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        service.transcribe(make_canonical_wav(tmp_path), 1.0)
+
+    assert caught.value.validation_rule == rule
+
+
 def test_evaluation_entry_point_preserves_raw_segments_without_clamping(
     tmp_path: Path,
 ) -> None:
@@ -134,6 +860,37 @@ def test_evaluation_entry_point_preserves_raw_segments_without_clamping(
     assert result.segments[0].sequence_number == 7
     assert result.segments[0].end == 1.4
     assert result.segments[0].text == "  raw text  "
+
+
+def test_evaluation_inference_timing_stops_before_model_info_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    clock_values = iter([10.0, 12.5])
+
+    def monotonic() -> float:
+        events.append("clock")
+        return next(clock_values)
+
+    class ObservedInfo:
+        @property
+        def language(self) -> str:
+            events.append("language")
+            return "vi"
+
+        @property
+        def language_probability(self) -> float:
+            events.append("language_probability")
+            return 0.9
+
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", monotonic)
+    model = FakeModel(info=ObservedInfo())
+
+    result = make_service(model).transcribe_for_evaluation(make_audio(tmp_path), 1.0)
+
+    assert result.inference_seconds == 2.5
+    assert events == ["clock", "clock", "language", "language_probability"]
 
 
 @pytest.mark.parametrize(
@@ -170,6 +927,39 @@ def test_exact_and_small_final_timestamp_overruns_are_bounded_and_clamped(
     result = make_service(model).transcribe(make_audio(tmp_path), 10.0)
 
     assert result.segments[0].end_time == expected_end
+
+
+def test_legacy_exact_half_second_overrun_accepts_nonbinary_duration_boundary(
+    tmp_path: Path,
+) -> None:
+    duration_seconds = 8_002 / 16_000
+    raw_end = duration_seconds + 0.5
+    assert raw_end - duration_seconds > 0.5
+    model = FakeModel(
+        [
+            SimpleNamespace(
+                start=duration_seconds - 0.1,
+                end=raw_end,
+                text="final",
+            )
+        ]
+    )
+
+    result = make_service(model).transcribe(make_audio(tmp_path), duration_seconds)
+
+    assert result.segments[0].start_time == duration_seconds - 0.1
+    assert result.segments[0].end_time == duration_seconds
+
+
+def test_legacy_timestamp_overrun_above_half_second_remains_rejected(
+    tmp_path: Path,
+) -> None:
+    model = FakeModel([SimpleNamespace(start=9.0, end=10.5001, text="final")])
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(model).transcribe(make_audio(tmp_path), 10.0)
+
+    assert caught.value.validation_rule == "end_beyond_duration_tolerance"
 
 
 def test_small_overrun_is_rejected_when_clamping_would_invalidate_segment(
@@ -270,6 +1060,131 @@ def test_numpy_float_like_timestamps_and_probability_are_accepted(tmp_path: Path
     assert result.segments[0].start_time == 0.0
     assert result.segments[0].end_time == 1.0
     assert result.language_probability == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize(
+    ("field", "rule"),
+    [
+        ("start", "start_unsupported_type"),
+        ("end", "end_unsupported_type"),
+        ("probability", "language_probability_unsupported_type"),
+        ("vad_duration", "duration_after_vad_unsupported_type"),
+        ("chunk_vad_duration", "duration_after_vad_unsupported_type"),
+    ],
+)
+def test_arbitrary_model_float_conversion_errors_are_sanitized_before_progress(
+    tmp_path: Path,
+    field: str,
+    rule: str,
+) -> None:
+    class ExplodingFloat:
+        def __float__(self) -> float:
+            raise RuntimeError("private conversion secret")
+
+    exploding = ExplodingFloat()
+    segments: list[Any] = [SimpleNamespace(start=0.0, end=1.0, text="speech")]
+    info = SimpleNamespace(language="vi", language_probability=0.9)
+    overrides: dict[str, object] = {}
+    audio = make_audio(tmp_path)
+    if field == "start":
+        segments[0].start = exploding
+    elif field == "end":
+        segments[0].end = exploding
+    elif field == "probability":
+        info.language_probability = exploding
+    else:
+        segments = []
+        info.duration_after_vad = exploding
+        overrides["vad_policy"] = VadPolicy(enabled=True)
+        if field == "chunk_vad_duration":
+            overrides["chunk_policy"] = ChunkPolicy(
+                enabled=True,
+                max_chunk_seconds=2,
+                overlap_seconds=0,
+            )
+            audio = make_canonical_wav(tmp_path)
+
+    progress: list[tuple[int, int]] = []
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(FakeModel(segments, info=info), **overrides).transcribe(
+            audio,
+            1.0,
+            on_progress=lambda completed, total: progress.append((completed, total)),
+        )
+
+    assert caught.value.validation_rule == rule
+    assert str(caught.value) == "The speech-to-text model returned an invalid result."
+    assert "private" not in str(caught.value)
+    assert progress == []
+
+
+def test_untrusted_language_is_type_checked_without_truthiness_or_equality(
+    tmp_path: Path,
+) -> None:
+    class HostileLanguage:
+        def __bool__(self) -> bool:
+            raise RuntimeError("private language truthiness")
+
+        def __eq__(self, _other: object) -> bool:
+            raise RuntimeError("private language equality")
+
+    progress: list[tuple[int, int]] = []
+    model = FakeModel(info=SimpleNamespace(language=HostileLanguage(), language_probability=0.9))
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(model).transcribe(
+            make_audio(tmp_path),
+            1.0,
+            on_progress=lambda completed, total: progress.append((completed, total)),
+        )
+
+    assert caught.value.validation_rule == "language_unsupported_type"
+    assert str(caught.value) == "The speech-to-text model returned an invalid result."
+    assert "private" not in str(caught.value)
+    assert progress == []
+
+
+@pytest.mark.parametrize(
+    ("field", "rule"),
+    [
+        ("language", "language_unsupported_type"),
+        ("text", "text_unsupported_type"),
+    ],
+)
+def test_model_str_subclasses_are_rejected_before_overridden_string_operations(
+    tmp_path: Path,
+    field: str,
+    rule: str,
+) -> None:
+    class HostileString(str):
+        def __len__(self) -> int:
+            raise RuntimeError("private string length")
+
+        def strip(self, _chars: str | None = None) -> str:
+            raise RuntimeError("private string strip")
+
+    segments: list[Any] = [SimpleNamespace(start=0.0, end=1.0, text="speech")]
+    info = SimpleNamespace(language="vi", language_probability=0.9)
+    if field == "language":
+        info.language = HostileString("vi")
+    else:
+        segments[0].text = HostileString("speech")
+    progress: list[tuple[int, int]] = []
+
+    with pytest.raises(InvalidTranscriptionResultError) as caught:
+        make_service(
+            FakeModel(segments, info=info),
+            chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
+        ).transcribe(
+            make_canonical_wav(tmp_path),
+            1.0,
+            on_progress=lambda completed, total: progress.append((completed, total)),
+        )
+
+    assert caught.value.validation_rule == rule
+    assert str(caught.value) == "The speech-to-text model returned an invalid result."
+    assert "private" not in str(caught.value)
+    assert progress == []
 
 
 @pytest.mark.parametrize(
