@@ -77,6 +77,10 @@ def test_preprocess_builds_secure_canonical_command_and_installs_verified_output
         "-hide_banner",
         "-loglevel",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "mp3",
         "-i",
         str(source),
         "-map_metadata",
@@ -88,6 +92,8 @@ def test_preprocess_builds_secure_canonical_command_and_installs_verified_output
         "16000",
         "-c:a",
         "pcm_s16le",
+        "-f",
+        "wav",
         "-y",
         str(destination.with_suffix(".processing.wav")),
     ]
@@ -100,6 +106,23 @@ def test_preprocess_builds_secure_canonical_command_and_installs_verified_output
     assert result.path == destination
     assert result.metadata.sample_rate == 16_000
     assert result.metadata.channels == 1
+    assert calls[1][0] == [
+        "ffprobe-test",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "wav",
+        "-show_entries",
+        (
+            "format=format_name,duration,bit_rate:"
+            "stream=codec_type,codec_name,sample_rate,channels,duration,bit_rate"
+        ),
+        "-of",
+        "json",
+        str(destination.with_suffix(".processing.wav")),
+    ]
 
 
 def test_missing_source_is_rejected(tmp_path: Path) -> None:

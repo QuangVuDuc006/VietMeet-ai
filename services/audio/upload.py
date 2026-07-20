@@ -17,6 +17,8 @@ FORMAT_NAMES = {
     ".mp3": {"mp3"},
     ".m4a": {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"},
 }
+FORCED_INPUT_FORMATS = {".wav": "wav", ".mp3": "mp3", ".m4a": "mov"}
+FFMPEG_PROTOCOL_ALLOWLIST = "file,pipe"
 CHUNK_SIZE = 1024 * 1024
 PROBE_TIMEOUT_SECONDS = 30
 UNSAFE_FILENAME_CHARACTERS = re.compile(r"[^\w.() -]", flags=re.UNICODE)
@@ -103,6 +105,10 @@ async def _probe_audio(path: Path, extension: str, ffprobe_binary: str) -> float
         ffprobe_binary,
         "-v",
         "error",
+        "-protocol_whitelist",
+        FFMPEG_PROTOCOL_ALLOWLIST,
+        "-f",
+        FORCED_INPUT_FORMATS[extension],
         "-show_entries",
         "format=format_name,duration:stream=codec_type,codec_name:stream_disposition=attached_pic",
         "-of",

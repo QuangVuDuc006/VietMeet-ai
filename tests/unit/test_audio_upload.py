@@ -30,6 +30,7 @@ def test_probe_accepts_supported_container_with_audio_stream(
     extension: str,
     format_name: str,
 ) -> None:
+    commands: list[tuple[object, ...]] = []
     process = FakeProcess(
         {
             "streams": [{"codec_type": "audio", "codec_name": "aac"}],
@@ -37,7 +38,8 @@ def test_probe_accepts_supported_container_with_audio_stream(
         }
     )
 
-    async def create_process(*_: object, **__: object) -> FakeProcess:
+    async def create_process(*command: object, **__: object) -> FakeProcess:
+        commands.append(command)
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create_process)
@@ -45,6 +47,27 @@ def test_probe_accepts_supported_container_with_audio_stream(
     duration = asyncio.run(upload._probe_audio(Path("audio"), extension, "ffprobe"))
 
     assert duration == 1.25
+    forced_format = {".wav": "wav", ".mp3": "mp3", ".m4a": "mov"}[extension]
+    assert commands == [
+        (
+            "ffprobe",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-f",
+            forced_format,
+            "-show_entries",
+            (
+                "format=format_name,duration:"
+                "stream=codec_type,codec_name:"
+                "stream_disposition=attached_pic"
+            ),
+            "-of",
+            "json",
+            "audio",
+        )
+    ]
 
 
 def test_probe_rejects_valid_but_unsupported_container(

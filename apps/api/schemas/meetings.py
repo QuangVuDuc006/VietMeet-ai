@@ -14,11 +14,9 @@ class AudioMetadataResponse(BaseModel):
 class MeetingUploadResponse(BaseModel):
     meeting_id: UUID
     job_id: UUID
-    status: Literal["running"]
-    stage: Literal["transcript_completed"]
-    progress: Literal[70]
-    transcript_segment_count: int
-    audio: AudioMetadataResponse
+    status: Literal["pending"]
+    stage: Literal["queued"]
+    progress: Literal[0]
 
 
 class TranscriptSegmentResponse(BaseModel):

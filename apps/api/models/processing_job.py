@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, Enum, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import CheckConstraint, Enum, ForeignKey, Index, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from apps.api.core.database import Base
@@ -19,6 +19,7 @@ class ProcessingJob(TimestampMixin, Base):
             "progress >= 0 AND progress <= 100",
             name="progress_between_0_and_100",
         ),
+        Index("ix_processing_jobs_status_created_at", "status", "created_at"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -41,6 +42,7 @@ class ProcessingJob(TimestampMixin, Base):
     )
     stage: Mapped[str] = mapped_column(String(100), nullable=False)
     progress: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     meeting: Mapped["Meeting"] = relationship(back_populates="processing_jobs")

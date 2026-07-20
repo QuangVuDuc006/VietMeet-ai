@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from apps.api.core.config import get_settings
+from services.stt.dependencies import _build_speech_to_text_service, build_speech_to_text_service
 
 
 def test_settings_load_database_url_from_environment(monkeypatch) -> None:
@@ -69,3 +70,30 @@ def test_empty_whisper_cache_directory_is_unset(monkeypatch) -> None:
         assert get_settings().whisper_model_cache_directory is None
     finally:
         get_settings.cache_clear()
+
+
+def test_worker_stt_policies_load_full_vad_and_chunk_configuration(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("STT_VAD_ENABLED", "true")
+    monkeypatch.setenv("STT_VAD_THRESHOLD", "0.61")
+    monkeypatch.setenv("STT_VAD_MIN_SPEECH_DURATION_MS", "125")
+    monkeypatch.setenv("STT_VAD_MIN_SILENCE_DURATION_MS", "825")
+    monkeypatch.setenv("STT_VAD_SPEECH_PAD_MS", "275")
+    monkeypatch.setenv("STT_CHUNK_ENABLED", "true")
+    monkeypatch.setenv("STT_MAX_CHUNK_SECONDS", "120")
+    monkeypatch.setenv("STT_CHUNK_OVERLAP_SECONDS", "3")
+    get_settings.cache_clear()
+    _build_speech_to_text_service.cache_clear()
+
+    try:
+        service = build_speech_to_text_service(get_settings())
+        assert service.vad_policy.threshold == 0.61
+        assert service.vad_policy.min_speech_duration_ms == 125
+        assert service.vad_policy.min_silence_duration_ms == 825
+        assert service.vad_policy.speech_pad_ms == 275
+        assert service.chunk_policy.max_chunk_seconds == 120
+        assert service.chunk_policy.overlap_seconds == 3
+    finally:
+        get_settings.cache_clear()
+        _build_speech_to_text_service.cache_clear()

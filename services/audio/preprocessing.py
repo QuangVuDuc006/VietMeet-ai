@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 CANONICAL_SAMPLE_RATE = 16_000
 CANONICAL_CHANNELS = 1
 CANONICAL_CODEC_NAMES = {"pcm_s16le", "pcm_s16le_planar"}
+FFMPEG_PROTOCOL_ALLOWLIST = "file,pipe"
+SOURCE_INPUT_FORMATS = {".wav": "wav", ".mp3": "mp3", ".m4a": "mov"}
 
 
 class AudioPreprocessingError(Exception):
@@ -180,6 +182,10 @@ class AudioPreprocessor:
             self.ffprobe_binary,
             "-v",
             "error",
+            "-protocol_whitelist",
+            FFMPEG_PROTOCOL_ALLOWLIST,
+            "-f",
+            "wav",
             "-show_entries",
             (
                 "format=format_name,duration,bit_rate:"
@@ -218,6 +224,9 @@ class AudioPreprocessor:
 
         if not source_path.is_file():
             raise SourceAudioMissingError
+        source_format = SOURCE_INPUT_FORMATS.get(source_path.suffix.lower())
+        if source_format is None:
+            raise FFmpegConversionError
         temporary_path = destination_path.with_suffix(".processing.wav")
         try:
             destination_path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,6 +240,10 @@ class AudioPreprocessor:
             "-hide_banner",
             "-loglevel",
             "error",
+            "-protocol_whitelist",
+            FFMPEG_PROTOCOL_ALLOWLIST,
+            "-f",
+            source_format,
             "-i",
             str(source_path),
             "-map_metadata",
@@ -242,6 +255,8 @@ class AudioPreprocessor:
             "16000",
             "-c:a",
             "pcm_s16le",
+            "-f",
+            "wav",
             "-y",
             str(temporary_path),
         ]

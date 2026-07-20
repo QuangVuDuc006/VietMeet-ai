@@ -3,9 +3,19 @@ import logging
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from apps.api.models import Meeting, ProcessingJob, TranscriptSegment
+from apps.api.models import (
+    Meeting,
+    MeetingStatus,
+    ProcessingJob,
+    ProcessingJobStatus,
+    TranscriptSegment,
+)
 from apps.api.models.common import utc_now
-from services.stt.whisper_service import TranscriptionResult, TranscriptPersistenceError
+from services.stt.whisper_service import (
+    TranscriptionOutcome,
+    TranscriptionResult,
+    TranscriptPersistenceError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +49,15 @@ def replace_transcript(
         meeting.language_probability = result.language_probability
         meeting.transcription_model = model_size
         meeting.transcription_completed_at = utc_now()
-        job.stage = "transcript_completed"
-        job.progress = 70
+        meeting.status = MeetingStatus.COMPLETED
+        job.status = ProcessingJobStatus.COMPLETED
+        job.stage = (
+            "no_speech"
+            if result.outcome is TranscriptionOutcome.NO_SPEECH
+            else "transcript_completed"
+        )
+        job.progress = 100
+        job.error_code = None
         job.error_message = None
         db.commit()
     except Exception as exc:
