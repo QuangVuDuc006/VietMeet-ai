@@ -1,0 +1,3 @@
+{"sample_id":"silence-example","audio_path":"audio/replace-with-consented-silence.wav","reference_text":"","category":"silence","duration_seconds":12.0,"notes":"Illustrative path only; replace before evaluation."}
+{"sample_id":"long-example","audio_path":"audio/replace-with-consented-long-recording.wav","reference_text":"REPLACE WITH REVIEWED VERBATIM TRANSCRIPT","category":"long_audio","duration_seconds":360.0,"notes":"Illustrative path only; replace before evaluation."}
+{"sample_id":"seam-example","audio_path":"audio/replace-with-consented-seam-diagnostic.wav","reference_text":"REPLACE WITH REVIEWED VERBATIM TRANSCRIPT","category":"chunk_seam","duration_seconds":310.0,"notes":"Illustrative path only; replace before evaluation."}

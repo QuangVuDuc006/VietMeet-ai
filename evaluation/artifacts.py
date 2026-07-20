@@ -144,8 +144,14 @@ def build_report(
         f"- Compute type: `{_cell(model.get('compute_type'))}`",
         f"- Language: `{_cell(model.get('language'))}`",
         f"- Beam size: `{_cell(model.get('beam_size'))}`",
-        "- VAD filter: `false`",
-        "- Word timestamps: `false`",
+        (
+            "- VAD filter: `"
+            f"{str(config.get('inference_parameters', {}).get('vad_filter', False)).lower()}`"
+        ),
+        (
+            "- Word timestamps: `"
+            f"{str(config.get('inference_parameters', {}).get('word_timestamps', False)).lower()}`"
+        ),
         "",
         "## Aggregate metrics",
         "",

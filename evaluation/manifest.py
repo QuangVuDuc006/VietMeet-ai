@@ -209,6 +209,7 @@ def _parse_record(
     dataset_root: Path,
     line_number: int,
     issues: list[ManifestIssue],
+    allow_empty_reference: bool,
 ) -> EvaluationSample | None:
     issue_count = len(issues)
     if not isinstance(record, dict):
@@ -227,6 +228,15 @@ def _parse_record(
     sample_id = _required_text(record, "sample_id", line_number, issues)
     raw_audio_path = _required_text(record, "audio_path", line_number, issues)
     reference_text = _required_text(record, "reference_text", line_number, issues)
+    if (
+        allow_empty_reference
+        and record.get("reference_text") == ""
+        and reference_text is None
+        and issues
+        and issues[-1].code == "empty_reference"
+    ):
+        issues.pop()
+        reference_text = ""
     category = _required_text(record, "category", line_number, issues)
     resolved_audio = _resolve_audio_path(raw_audio_path, dataset_root, line_number, issues)
     duration_seconds = _duration(record, line_number, issues)
@@ -237,7 +247,9 @@ def _parse_record(
     domain = _optional_text(record, "domain", line_number, issues)
     notes = _optional_text(record, "notes", line_number, issues)
 
-    if len(issues) != issue_count or not all((sample_id, reference_text, category, resolved_audio)):
+    if len(issues) != issue_count or not all((sample_id, category, resolved_audio)):
+        return None
+    if reference_text is None:
         return None
     audio_path, audio_path_display = resolved_audio
     return EvaluationSample(
@@ -256,7 +268,11 @@ def _parse_record(
     )
 
 
-def load_manifest(manifest_path: Path) -> list[EvaluationSample]:
+def load_manifest(
+    manifest_path: Path,
+    *,
+    allow_empty_reference: bool = False,
+) -> list[EvaluationSample]:
     """Load and fully validate a dataset-relative JSONL manifest."""
 
     try:
@@ -292,6 +308,7 @@ def load_manifest(manifest_path: Path) -> list[EvaluationSample]:
             dataset_root=dataset_root,
             line_number=line_number,
             issues=issues,
+            allow_empty_reference=allow_empty_reference,
         )
         if sample is None:
             continue

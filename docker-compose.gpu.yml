@@ -1,5 +1,5 @@
 services:
-  api:
+  worker:
     build:
       context: .
       dockerfile: Dockerfile.gpu
@@ -7,4 +7,4 @@ services:
     environment:
       WHISPER_DEVICE: cuda
       WHISPER_COMPUTE_TYPE: float16
-      WHISPER_MODEL_SIZE: base
+      WHISPER_MODEL_SIZE: small

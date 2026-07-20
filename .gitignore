@@ -22,6 +22,11 @@ dist/
 *.egg-info/
 .coverage
 htmlcov/
+*.log
+playwright-report/
+test-results/
+frontend/node_modules/
+frontend/dist/
 
 # IDE and operating system files
 .idea/
@@ -47,4 +52,6 @@ storage/processed/*
 # Offline evaluation outputs and private reference audio
 artifacts/evaluation/*
 !artifacts/evaluation/.gitkeep
+artifacts/evaluation_task7/*
+artifacts/e2e/*
 /evaluation/datasets/stt_baseline/audio/

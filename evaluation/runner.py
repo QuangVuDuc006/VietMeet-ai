@@ -23,11 +23,14 @@ from evaluation.normalization import (
     normalize_semantic_numbers,
     normalize_strict,
 )
-from evaluation.timestamps import validate_timestamps
+from evaluation.timestamps import TimestampValidationResult, validate_timestamps
+from services.stt.contracts import ChunkPolicy, TranscriptionOutcome, VadPolicy
 from services.stt.whisper_service import (
     RawTranscriptionResult,
+    RawTranscriptSegmentResult,
     SpeechToTextError,
     SpeechToTextService,
+    TranscriptionResult,
 )
 
 
@@ -37,6 +40,10 @@ class EvaluationTranscriber(Protocol):
         audio_path: Path,
         duration_seconds: float,
     ) -> RawTranscriptionResult: ...
+
+
+class EnhancedEvaluationTranscriber(Protocol):
+    def transcribe(self, audio_path: Path, duration_seconds: float) -> TranscriptionResult: ...
 
 
 class AudioDurationUnavailableError(Exception):
@@ -56,6 +63,36 @@ class EvaluationConfig:
     fail_on_invalid_timestamps: bool = False
     duration_tolerance_seconds: float = 0.5
     overlap_warning_seconds: float = 0.1
+    vad_enabled: bool = False
+    vad_threshold: float = 0.5
+    vad_min_speech_duration_ms: int = 0
+    vad_min_silence_duration_ms: int = 2000
+    vad_speech_pad_ms: int = 400
+    chunking_enabled: bool = False
+    max_chunk_seconds: float = 300
+    chunk_overlap_seconds: float = 5
+
+    @property
+    def enhanced_mode_enabled(self) -> bool:
+        return self.vad_enabled or self.chunking_enabled
+
+    @property
+    def vad_policy(self) -> VadPolicy:
+        return VadPolicy(
+            enabled=self.vad_enabled,
+            threshold=self.vad_threshold,
+            min_speech_duration_ms=self.vad_min_speech_duration_ms,
+            min_silence_duration_ms=self.vad_min_silence_duration_ms,
+            speech_pad_ms=self.vad_speech_pad_ms,
+        )
+
+    @property
+    def chunk_policy(self) -> ChunkPolicy:
+        return ChunkPolicy(
+            enabled=self.chunking_enabled,
+            max_chunk_seconds=self.max_chunk_seconds,
+            overlap_seconds=self.chunk_overlap_seconds,
+        )
 
     def validate(self) -> None:
         if (
@@ -77,6 +114,8 @@ class EvaluationConfig:
             or self.overlap_warning_seconds < 0
         ):
             raise ValueError("Timestamp tolerances must be finite and non-negative.")
+        _ = self.vad_policy
+        _ = self.chunk_policy
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +230,57 @@ def _hypothesis_from_segments(segments: Sequence[object]) -> str:
     return " ".join(text.strip() for text in texts if isinstance(text, str) and text.strip())
 
 
+def _adapt_enhanced_result(result: TranscriptionResult) -> RawTranscriptionResult:
+    """Retain production-validated absolute timestamps for existing evaluation checks."""
+
+    return RawTranscriptionResult(
+        language=result.language,
+        language_probability=result.language_probability,
+        duration_seconds=result.duration_seconds or 0.0,
+        segments=[
+            RawTranscriptSegmentResult(
+                sequence_number=segment.sequence_number,
+                start=segment.start_time,
+                end=segment.end_time,
+                text=segment.text,
+            )
+            for segment in result.segments
+        ],
+        inference_seconds=result.inference_seconds,
+    )
+
+
+def _enhanced_diagnostics(
+    result: TranscriptionResult,
+    *,
+    vad_policy: VadPolicy,
+    chunk_policy: ChunkPolicy,
+) -> dict[str, object]:
+    return {
+        "outcome": str(result.outcome),
+        "vad": {
+            "enabled": vad_policy.enabled,
+            "threshold": vad_policy.threshold,
+            "min_speech_duration_ms": vad_policy.min_speech_duration_ms,
+            "min_silence_duration_ms": vad_policy.min_silence_duration_ms,
+            "speech_pad_ms": vad_policy.speech_pad_ms,
+        },
+        "chunking": {
+            "enabled": chunk_policy.enabled,
+            "max_chunk_seconds": chunk_policy.max_chunk_seconds,
+            "overlap_seconds": chunk_policy.overlap_seconds,
+        },
+        "absolute_merged_timestamps": [
+            {
+                "sequence_number": segment.sequence_number,
+                "start_time": segment.start_time,
+                "end_time": segment.end_time,
+            }
+            for segment in result.segments
+        ],
+    }
+
+
 def _evaluate_sample(
     sample: EvaluationSample,
     *,
@@ -198,6 +288,9 @@ def _evaluate_sample(
     duration_resolver: DurationResolver,
     duration_tolerance_seconds: float,
     overlap_warning_seconds: float,
+    enhanced_mode: bool = False,
+    vad_policy: VadPolicy | None = None,
+    chunk_policy: ChunkPolicy | None = None,
 ) -> _EvaluatedSample:
     duration_seconds = sample.duration_seconds
     if duration_seconds is None:
@@ -223,7 +316,11 @@ def _evaluate_sample(
 
     started_at = time.monotonic()
     try:
-        result = transcriber.transcribe_for_evaluation(sample.audio_path, duration_seconds)
+        if enhanced_mode:
+            enhanced_result = transcriber.transcribe(sample.audio_path, duration_seconds)
+            result = _adapt_enhanced_result(enhanced_result)
+        else:
+            result = transcriber.transcribe_for_evaluation(sample.audio_path, duration_seconds)
     except Exception as exc:
         elapsed = time.monotonic() - started_at
         error_code, error_message = _safe_failure(exc)
@@ -248,12 +345,19 @@ def _evaluate_sample(
 
     elapsed = time.monotonic() - started_at
     inference_seconds = _inference_seconds(result.inference_seconds, elapsed)
-    timestamp_validation = validate_timestamps(
-        result.segments,
-        duration_seconds,
-        duration_tolerance_seconds=duration_tolerance_seconds,
-        overlap_warning_seconds=overlap_warning_seconds,
-    )
+    if (
+        enhanced_mode
+        and enhanced_result.outcome is TranscriptionOutcome.NO_SPEECH
+        and not result.segments
+    ):
+        timestamp_validation = TimestampValidationResult(errors=[], warnings=[])
+    else:
+        timestamp_validation = validate_timestamps(
+            result.segments,
+            duration_seconds,
+            duration_tolerance_seconds=duration_tolerance_seconds,
+            overlap_warning_seconds=overlap_warning_seconds,
+        )
     hypothesis = _hypothesis_from_segments(result.segments)
     pair = NormalizedTextPair(
         strict_reference=normalize_strict(sample.reference_text),
@@ -264,7 +368,7 @@ def _evaluate_sample(
         semantic_normalized_hypothesis=normalize_semantic_numbers(hypothesis),
     )
     metrics = calculate_pair_metrics(pair).as_dict()
-    record = {
+    record: dict[str, object] = {
         **_base_sample_record(sample, duration_seconds),
         "status": "success",
         "inference_seconds": inference_seconds,
@@ -281,6 +385,14 @@ def _evaluate_sample(
         "error_code": None,
         "error_message": None,
     }
+    if enhanced_mode:
+        assert vad_policy is not None
+        assert chunk_policy is not None
+        record["mode_diagnostics"] = _enhanced_diagnostics(
+            enhanced_result,
+            vad_policy=vad_policy,
+            chunk_policy=chunk_policy,
+        )
     return _EvaluatedSample(
         sample,
         record,
@@ -350,18 +462,36 @@ def evaluate_stt(
     """Evaluate a manifest without importing or invoking production persistence."""
 
     config.validate()
-    samples = load_manifest(config.manifest)
+    samples = load_manifest(
+        config.manifest,
+        allow_empty_reference=config.enhanced_mode_enabled,
+    )
     run_id = _run_id()
     timestamp_utc = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     project_root = Path(__file__).resolve().parents[1]
     environment = collect_environment_metadata(project_root)
-    service: EvaluationTranscriber = transcriber or SpeechToTextService(
-        model_size=config.model_size,
-        device=config.device,
-        compute_type=config.compute_type,
-        language=config.language,
-        beam_size=config.beam_size,
-    )
+    vad_policy = config.vad_policy
+    chunk_policy = config.chunk_policy
+    if transcriber is not None:
+        service: EvaluationTranscriber | EnhancedEvaluationTranscriber = transcriber
+    elif config.enhanced_mode_enabled:
+        service = SpeechToTextService(
+            model_size=config.model_size,
+            device=config.device,
+            compute_type=config.compute_type,
+            language=config.language,
+            beam_size=config.beam_size,
+            vad_policy=vad_policy,
+            chunk_policy=chunk_policy,
+        )
+    else:
+        service = SpeechToTextService(
+            model_size=config.model_size,
+            device=config.device,
+            compute_type=config.compute_type,
+            language=config.language,
+            beam_size=config.beam_size,
+        )
     evaluated = [
         _evaluate_sample(
             sample,
@@ -369,6 +499,9 @@ def evaluate_stt(
             duration_resolver=duration_resolver,
             duration_tolerance_seconds=config.duration_tolerance_seconds,
             overlap_warning_seconds=config.overlap_warning_seconds,
+            enhanced_mode=config.enhanced_mode_enabled,
+            vad_policy=vad_policy,
+            chunk_policy=chunk_policy,
         )
         for sample in samples
     ]
@@ -398,16 +531,31 @@ def evaluate_stt(
         "inference_parameters": {
             "language": config.language,
             "beam_size": config.beam_size,
-            "vad_filter": False,
+            "vad_filter": vad_policy.enabled,
             "word_timestamps": False,
         },
         "timestamp_validation": {
             "duration_tolerance_seconds": config.duration_tolerance_seconds,
             "overlap_warning_seconds": config.overlap_warning_seconds,
-            "timestamps_are_modified": False,
+            "timestamps_are_modified": config.enhanced_mode_enabled,
             "fail_on_invalid_timestamps": config.fail_on_invalid_timestamps,
         },
     }
+    if config.enhanced_mode_enabled:
+        configured["enhanced_mode"] = {
+            "vad": {
+                "enabled": vad_policy.enabled,
+                "threshold": vad_policy.threshold,
+                "min_speech_duration_ms": vad_policy.min_speech_duration_ms,
+                "min_silence_duration_ms": vad_policy.min_silence_duration_ms,
+                "speech_pad_ms": vad_policy.speech_pad_ms,
+            },
+            "chunking": {
+                "enabled": chunk_policy.enabled,
+                "max_chunk_seconds": chunk_policy.max_chunk_seconds,
+                "overlap_seconds": chunk_policy.overlap_seconds,
+            },
+        }
     category_metrics = {
         category: _summarize([sample for sample in evaluated if sample.sample.category == category])
         for category in sorted({sample.category for sample in samples})

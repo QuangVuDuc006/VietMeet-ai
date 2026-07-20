@@ -24,6 +24,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fail-on-invalid-timestamps", action="store_true")
     parser.add_argument("--timestamp-tolerance-seconds", type=float, default=0.5)
     parser.add_argument("--overlap-warning-seconds", type=float, default=0.1)
+    parser.add_argument("--vad", action="store_true")
+    parser.add_argument("--vad-threshold", type=float, default=0.5)
+    parser.add_argument("--vad-min-speech-duration-ms", type=int, default=0)
+    parser.add_argument("--vad-min-silence-duration-ms", type=int, default=2000)
+    parser.add_argument("--vad-speech-pad-ms", type=int, default=400)
+    parser.add_argument("--chunking", action="store_true")
+    parser.add_argument("--max-chunk-seconds", type=float, default=300)
+    parser.add_argument("--chunk-overlap-seconds", type=float, default=5)
     return parser
 
 
@@ -41,6 +49,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         fail_on_invalid_timestamps=arguments.fail_on_invalid_timestamps,
         duration_tolerance_seconds=arguments.timestamp_tolerance_seconds,
         overlap_warning_seconds=arguments.overlap_warning_seconds,
+        vad_enabled=arguments.vad,
+        vad_threshold=arguments.vad_threshold,
+        vad_min_speech_duration_ms=arguments.vad_min_speech_duration_ms,
+        vad_min_silence_duration_ms=arguments.vad_min_silence_duration_ms,
+        vad_speech_pad_ms=arguments.vad_speech_pad_ms,
+        chunking_enabled=arguments.chunking,
+        max_chunk_seconds=arguments.max_chunk_seconds,
+        chunk_overlap_seconds=arguments.chunk_overlap_seconds,
     )
     try:
         result = evaluate_stt(config)

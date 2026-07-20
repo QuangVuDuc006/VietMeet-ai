@@ -94,6 +94,14 @@ number formatting stay visible.
 To measure `small/cuda/float16` against exactly the same baseline, change only `--model-size` and
 use the same manifest, dataset version, beam size, and timestamp tolerances. VAD remains disabled.
 
+## Additive VAD/chunking diagnostics
+
+The command above is the frozen Task 6 legacy invocation: omit both `--vad` and `--chunking` to
+preserve its raw evaluation path, artifact field shapes, metrics, and timestamp semantics. For the
+separate diagnostic suite, use `evaluation/datasets/stt_vad/manifest.jsonl` and explicitly opt in
+to `--chunking` and, where required, `--vad`. The max-300-second / overlap-5-second settings are
+provisional benchmark candidates, not production defaults.
+
 ## Benchmark results
 
 See the [detailed VIVOS STT benchmark](../../../docs/benchmarks/stt_vivos_baseline.md) for the
