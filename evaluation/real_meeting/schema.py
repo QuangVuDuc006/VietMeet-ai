@@ -18,7 +18,7 @@ Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 class StrictRecord(BaseModel):
     """Base class for records that are persisted in benchmark manifests."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class DatasetRecord(StrictRecord):
@@ -126,6 +126,12 @@ class BenchmarkConfig(StrictRecord):
     chunk_overlap_ms: Milliseconds = 5_000
     use_gpu: bool = False
 
+    @model_validator(mode="after")
+    def require_overlap_shorter_than_chunk(self) -> BenchmarkConfig:
+        if self.chunk_overlap_ms >= self.chunk_duration_ms:
+            raise ValueError("chunk_overlap_ms must be shorter than chunk_duration_ms")
+        return self
+
 
 class RunRecord(StrictRecord):
     run_id: str
@@ -147,8 +153,11 @@ class RunRecord(StrictRecord):
 
     @model_validator(mode="after")
     def require_completion_time_for_terminal_status(self) -> RunRecord:
-        if self.status != "running" and self.completed_at is None:
-            raise ValueError("terminal runs require completed_at")
+        if self.status != "running":
+            if self.started_at is None or self.completed_at is None:
+                raise ValueError("terminal runs require started_at and completed_at")
+            if self.completed_at < self.started_at:
+                raise ValueError("completed_at must be greater than or equal to started_at")
         return self
 
 

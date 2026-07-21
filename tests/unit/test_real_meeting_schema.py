@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -203,3 +204,69 @@ def test_frozen_dataset_requires_dataset_and_test_hashes() -> None:
             frozen=True,
             frozen_at=datetime(2026, 7, 22, tzinfo=UTC),
         )
+
+
+def test_chunk_overlap_must_be_shorter_than_chunk_duration() -> None:
+    with pytest.raises(ValidationError):
+        BenchmarkConfig(
+            schema_version="real_meeting_v1",
+            dataset_id="real_meeting_v1",
+            repetitions=3,
+            warmup_runs=1,
+            resource_sample_interval_ms=100,
+            bootstrap_repetitions=10_000,
+            bootstrap_seed=7,
+            chunk_duration_ms=5_000,
+            chunk_overlap_ms=5_000,
+        )
+
+
+@pytest.mark.parametrize(
+    ("started_at", "completed_at"),
+    [
+        (None, datetime(2026, 7, 22, 1, tzinfo=UTC)),
+        (
+            datetime(2026, 7, 22, 2, tzinfo=UTC),
+            datetime(2026, 7, 22, 1, tzinfo=UTC),
+        ),
+    ],
+)
+def test_terminal_run_requires_ordered_start_and_completion_times(
+    started_at: datetime | None, completed_at: datetime
+) -> None:
+    with pytest.raises(ValidationError):
+        RunRecord(
+            run_id="synthetic_rm_run_001",
+            experiment_id="synthetic_rm_experiment_001",
+            dataset_hash="c" * 64,
+            test_hash="d" * 64,
+            config_hash="e" * 64,
+            model_hash="f" * 64,
+            status="completed",
+            started_at=started_at,
+            completed_at=completed_at,
+        )
+
+
+def test_generated_config_schema_matches_checked_in_file(tmp_path: Path) -> None:
+    generated_path = tmp_path / "real_meeting_v1.schema.json"
+    write_config_schema(generated_path)
+    checked_in_path = (
+        Path(__file__).parents[2] / "evaluation" / "configs" / "real_meeting_v1.schema.json"
+    )
+
+    assert generated_path.read_bytes() == checked_in_path.read_bytes()
+
+
+def test_record_invariants_cannot_be_bypassed_after_construction() -> None:
+    dataset = DatasetRecord(
+        schema_version="real_meeting_v1",
+        dataset_version="1.0.0",
+        annotation_guideline_version="1.0.0",
+        normalizer_version="1.0.0",
+        privacy_classification="private",
+        frozen=False,
+    )
+
+    with pytest.raises(ValidationError):
+        dataset.frozen = True
