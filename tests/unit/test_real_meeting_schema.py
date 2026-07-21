@@ -34,7 +34,7 @@ def test_strict_records_accept_one_valid_instance_each(tmp_path) -> None:
         primary_capture="room_mic",
         audio_bytes=2_304_000,
         canonical_audio_path="audio/canonical/synthetic_rm_meeting_001.wav",
-        canonical_audio_sha256="a" * 64,
+        canonical_audio_sha256="sha256:" + "a" * 64,
     )
     excerpt = ExcerptRecord(
         excerpt_id="synthetic_rm_excerpt_001",
@@ -43,7 +43,7 @@ def test_strict_records_accept_one_valid_instance_each(tmp_path) -> None:
         end_ms=1_200_000,
         split="dev",
         frozen=False,
-        audio_sha256="b" * 64,
+        audio_sha256="sha256:" + "b" * 64,
     )
     speaker = SpeakerRecord(
         speaker_id="synthetic_rm_speaker_001",
@@ -79,10 +79,10 @@ def test_strict_records_accept_one_valid_instance_each(tmp_path) -> None:
     run = RunRecord(
         run_id="synthetic_rm_run_001",
         experiment_id="synthetic_rm_experiment_001",
-        dataset_hash="c" * 64,
-        test_hash="d" * 64,
-        config_hash="e" * 64,
-        model_hash="f" * 64,
+        dataset_hash="sha256:" + "c" * 64,
+        test_hash="sha256:" + "d" * 64,
+        config_hash="sha256:" + "e" * 64,
+        model_hash="sha256:" + "f" * 64,
         status="running",
     )
 
@@ -123,7 +123,7 @@ def test_strict_records_accept_one_valid_instance_each(tmp_path) -> None:
                 "end_ms": 1_200_000,
                 "split": "training",
                 "frozen": False,
-                "audio_sha256": "b" * 64,
+                "audio_sha256": "sha256:" + "b" * 64,
             },
         ),
     ],
@@ -142,7 +142,7 @@ def test_excerpt_requires_exactly_twenty_minutes() -> None:
             end_ms=1_199_999,
             split="dev",
             frozen=False,
-            audio_sha256="b" * 64,
+            audio_sha256="sha256:" + "b" * 64,
         )
 
 
@@ -156,7 +156,7 @@ def test_meeting_requires_participant_cardinality_to_match_speakers() -> None:
             primary_capture="room_mic",
             audio_bytes=2_304_000,
             canonical_audio_path="audio/canonical/synthetic_rm_meeting_001.wav",
-            canonical_audio_sha256="a" * 64,
+            canonical_audio_sha256="sha256:" + "a" * 64,
         )
 
 
@@ -238,10 +238,10 @@ def test_terminal_run_requires_ordered_start_and_completion_times(
         RunRecord(
             run_id="synthetic_rm_run_001",
             experiment_id="synthetic_rm_experiment_001",
-            dataset_hash="c" * 64,
-            test_hash="d" * 64,
-            config_hash="e" * 64,
-            model_hash="f" * 64,
+            dataset_hash="sha256:" + "c" * 64,
+            test_hash="sha256:" + "d" * 64,
+            config_hash="sha256:" + "e" * 64,
+            model_hash="sha256:" + "f" * 64,
             status="completed",
             started_at=started_at,
             completed_at=completed_at,
@@ -270,3 +270,16 @@ def test_record_invariants_cannot_be_bypassed_after_construction() -> None:
 
     with pytest.raises(ValidationError):
         dataset.frozen = True
+
+
+def test_sha256_fields_require_labeled_digest() -> None:
+    with pytest.raises(ValidationError):
+        RunRecord(
+            run_id="synthetic_rm_run_001",
+            experiment_id="synthetic_rm_experiment_001",
+            dataset_hash="a" * 64,
+            test_hash="sha256:" + "b" * 64,
+            config_hash="sha256:" + "c" * 64,
+            model_hash="sha256:" + "d" * 64,
+            status="running",
+        )

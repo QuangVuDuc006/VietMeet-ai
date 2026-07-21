@@ -112,7 +112,9 @@ def test_dataset_hash_excludes_embedded_dataset_and_test_hashes(tmp_path: Path) 
 
     plain = build_dataset_hash(_descriptor(), closure, tmp_path)
     embedded = build_dataset_hash(
-        _descriptor(dataset_hash="a" * 64, test_hash="b" * 64), closure, tmp_path
+        _descriptor(dataset_hash="sha256:" + "a" * 64, test_hash="sha256:" + "b" * 64),
+        closure,
+        tmp_path,
     )
 
     assert plain == embedded
@@ -174,6 +176,22 @@ def test_model_hash_uses_exact_file_inventory_without_revision(tmp_path: Path) -
     assert before != build_model_hash(model, [model_file])
 
 
+def test_model_file_inventory_is_stable_across_install_locations(tmp_path: Path) -> None:
+    first_root = tmp_path / "first" / "model"
+    second_root = tmp_path / "second" / "model"
+    for root in (first_root, second_root):
+        (root / "nested").mkdir(parents=True)
+        (root / "config.json").write_bytes(b"config")
+        (root / "nested" / "weights.bin").write_bytes(b"weights")
+    model = ModelIdentity(provider="local", model_id="synthetic-model")
+
+    assert build_model_hash(
+        model, [first_root / "config.json", first_root / "nested" / "weights.bin"]
+    ) == build_model_hash(
+        model, [second_root / "config.json", second_root / "nested" / "weights.bin"]
+    )
+
+
 def test_model_hash_requires_immutable_revision_or_files() -> None:
     with pytest.raises(ValueError):
         build_model_hash(ModelIdentity(provider="local", model_id="synthetic-model"), [])
@@ -196,3 +214,42 @@ def test_run_id_is_distinct_for_distinct_attempt_nonces() -> None:
     now = datetime(2026, 7, 22, 12, 0, tzinfo=UTC)
 
     assert build_run_id(now, "attempt-a") != build_run_id(now, "attempt-b")
+
+
+@pytest.mark.parametrize("nonce", [".", "../escape", "line\nbreak", "has space", "é", "x" * 65])
+def test_run_id_rejects_unsafe_nonces(nonce: str) -> None:
+    with pytest.raises(ValueError):
+        build_run_id(datetime(2026, 7, 22, 12, 0, tzinfo=UTC), nonce)
+
+
+def test_run_id_accepts_maximum_length_safe_nonce() -> None:
+    run_id = build_run_id(datetime(2026, 7, 22, 12, 0, tzinfo=UTC), "a" * 64)
+
+    assert run_id.endswith("-" + "a" * 64)
+
+
+def test_file_inventory_is_stable_across_root_locations(tmp_path: Path) -> None:
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    for root in (first_root, second_root):
+        (root / "nested").mkdir(parents=True)
+        (root / "nested" / "file.bin").write_bytes(b"same")
+
+    paths = (PurePosixPath("nested/file.bin"),)
+    assert hash_file_inventory(first_root, paths) == hash_file_inventory(second_root, paths)
+
+
+@pytest.mark.parametrize("path", [PurePosixPath("."), PurePosixPath("nested/../file.bin")])
+def test_file_inventory_rejects_lexical_dot_segments(tmp_path: Path, path: PurePosixPath) -> None:
+    with pytest.raises(ValueError):
+        hash_file_inventory(tmp_path, (path,))
+
+
+def test_file_inventory_rejects_nfc_colliding_logical_paths(tmp_path: Path) -> None:
+    composed = PurePosixPath("café.bin")
+    decomposed = PurePosixPath("cafe\u0301.bin")
+    (tmp_path / composed.as_posix()).write_bytes(b"first")
+    (tmp_path / decomposed.as_posix()).write_bytes(b"second")
+
+    with pytest.raises(ValueError, match="NFC"):
+        hash_file_inventory(tmp_path, (composed, decomposed))

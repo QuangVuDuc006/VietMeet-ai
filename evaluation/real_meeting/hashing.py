@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
@@ -13,6 +15,8 @@ from unicodedata import normalize
 from pydantic import BaseModel
 
 from evaluation.real_meeting.schema import BenchmarkConfig, DatasetRecord
+
+_RUN_NONCE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,9 +61,18 @@ def hash_file_inventory(root: Path, relative_paths: Iterable[PurePosixPath]) -> 
     resolved_root = root.resolve()
     inventory: list[dict[str, str]] = []
     seen_paths: set[Path] = set()
+    seen_logical_paths: set[str] = set()
     for relative_path in relative_paths:
-        if relative_path.is_absolute():
+        if (
+            relative_path.is_absolute()
+            or not relative_path.parts
+            or any(part in {".", ".."} for part in relative_path.parts)
+        ):
             raise ValueError("inventory paths must be relative POSIX paths")
+        normalized_logical_path = normalize("NFC", relative_path.as_posix())
+        if normalized_logical_path in seen_logical_paths:
+            raise ValueError("inventory paths collide after NFC normalization")
+        seen_logical_paths.add(normalized_logical_path)
         candidate = (resolved_root / relative_path.as_posix()).resolve()
         if not candidate.is_relative_to(resolved_root):
             raise ValueError("inventory path is outside the supplied root")
@@ -68,7 +81,7 @@ def hash_file_inventory(root: Path, relative_paths: Iterable[PurePosixPath]) -> 
         seen_paths.add(candidate)
         inventory.append(
             {
-                "path": relative_path.as_posix(),
+                "path": normalize("NFC", candidate.relative_to(resolved_root).as_posix()),
                 "sha256": sha256_bytes(candidate.read_bytes()),
             }
         )
@@ -108,14 +121,15 @@ def build_model_hash(model: ModelIdentity, files: Sequence[Path]) -> str:
 
     inventory: list[dict[str, str]] = []
     seen_paths: set[Path] = set()
-    for file_path in files:
-        resolved_path = file_path.resolve()
+    resolved_paths = [file_path.resolve() for file_path in files]
+    common_root = Path(os.path.commonpath([str(path.parent) for path in resolved_paths]))
+    for resolved_path in resolved_paths:
         if resolved_path in seen_paths:
             raise ValueError("duplicate model file")
         seen_paths.add(resolved_path)
         inventory.append(
             {
-                "path": resolved_path.as_posix(),
+                "path": normalize("NFC", resolved_path.relative_to(common_root).as_posix()),
                 "sha256": sha256_bytes(resolved_path.read_bytes()),
             }
         )
@@ -151,10 +165,12 @@ def build_experiment_id(
 def build_run_id(now: datetime, nonce: str) -> str:
     """Build a readable, unique identifier for one execution attempt."""
 
-    if not nonce:
-        raise ValueError("run nonce must not be empty")
+    if _RUN_NONCE_PATTERN.fullmatch(nonce) is None:
+        raise ValueError(
+            "run nonce must contain 1-64 ASCII letters, digits, underscores, or hyphens"
+        )
     timestamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%S.%fZ") if now.tzinfo else now.isoformat()
-    return f"run-{timestamp}-{normalize('NFC', nonce)}"
+    return f"run-{timestamp}-{nonce}"
 
 
 def _build_closure_hash(
