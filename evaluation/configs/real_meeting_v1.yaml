@@ -5,7 +5,7 @@ warmup_runs: 1
 resource_sample_interval_ms: 100
 bootstrap_repetitions: 10000
 bootstrap_seed: 7
-overlap_window_seconds: 10.0
+overlap_window_ms: 10000
 chunk_duration_ms: 300000
 chunk_overlap_ms: 5000
 use_gpu: false

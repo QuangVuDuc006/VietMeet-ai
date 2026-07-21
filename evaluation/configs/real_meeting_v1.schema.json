@@ -26,10 +26,11 @@
       "title": "Dataset Id",
       "type": "string"
     },
-    "overlap_window_seconds": {
-      "default": 10.0,
-      "title": "Overlap Window Seconds",
-      "type": "number"
+    "overlap_window_ms": {
+      "default": 10000,
+      "exclusiveMinimum": 0,
+      "title": "Overlap Window Ms",
+      "type": "integer"
     },
     "repetitions": {
       "minimum": 1,

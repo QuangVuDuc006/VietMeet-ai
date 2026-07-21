@@ -9,7 +9,6 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 Milliseconds = Annotated[int, Field(ge=0)]
 PositiveMilliseconds = Annotated[int, Field(gt=0)]
 Bytes = Annotated[int, Field(ge=0)]
@@ -122,7 +121,7 @@ class BenchmarkConfig(StrictRecord):
     resource_sample_interval_ms: PositiveMilliseconds
     bootstrap_repetitions: Annotated[int, Field(ge=1)]
     bootstrap_seed: int
-    overlap_window_seconds: FiniteFloat = 10.0
+    overlap_window_ms: PositiveMilliseconds = 10_000
     chunk_duration_ms: PositiveMilliseconds = 300_000
     chunk_overlap_ms: Milliseconds = 5_000
     use_gpu: bool = False

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from datetime import UTC, datetime
 
 import pytest
@@ -74,6 +73,7 @@ def test_strict_records_accept_one_valid_instance_each(tmp_path) -> None:
         resource_sample_interval_ms=100,
         bootstrap_repetitions=10_000,
         bootstrap_seed=7,
+        overlap_window_ms=10_000,
     )
     run = RunRecord(
         run_id="synthetic_rm_run_001",
@@ -179,7 +179,6 @@ def test_segment_requires_strictly_increasing_timestamps() -> None:
 
 
 def test_config_rejects_non_finite_numeric_values() -> None:
-    assert math.isinf(float("inf"))
     with pytest.raises(ValidationError):
         BenchmarkConfig(
             schema_version="real_meeting_v1",
@@ -189,7 +188,7 @@ def test_config_rejects_non_finite_numeric_values() -> None:
             resource_sample_interval_ms=100,
             bootstrap_repetitions=10_000,
             bootstrap_seed=7,
-            overlap_window_seconds=float("inf"),
+            overlap_window_ms=float("inf"),
         )
 
 
