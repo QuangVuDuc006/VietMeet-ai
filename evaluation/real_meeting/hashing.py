@@ -121,15 +121,20 @@ def build_model_hash(model: ModelIdentity, files: Sequence[Path]) -> str:
 
     inventory: list[dict[str, str]] = []
     seen_paths: set[Path] = set()
+    seen_logical_paths: set[str] = set()
     resolved_paths = [file_path.resolve() for file_path in files]
     common_root = Path(os.path.commonpath([str(path.parent) for path in resolved_paths]))
     for resolved_path in resolved_paths:
         if resolved_path in seen_paths:
             raise ValueError("duplicate model file")
         seen_paths.add(resolved_path)
+        logical_path = normalize("NFC", resolved_path.relative_to(common_root).as_posix())
+        if logical_path in seen_logical_paths:
+            raise ValueError("model file paths collide after NFC normalization")
+        seen_logical_paths.add(logical_path)
         inventory.append(
             {
-                "path": normalize("NFC", resolved_path.relative_to(common_root).as_posix()),
+                "path": logical_path,
                 "sha256": sha256_bytes(resolved_path.read_bytes()),
             }
         )

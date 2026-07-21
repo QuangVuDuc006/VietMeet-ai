@@ -192,6 +192,24 @@ def test_model_file_inventory_is_stable_across_install_locations(tmp_path: Path)
     )
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_model_file_inventory_rejects_nfc_collisions_in_any_order(
+    tmp_path: Path, reverse: bool
+) -> None:
+    model_root = tmp_path / "model"
+    model_root.mkdir()
+    composed = model_root / "café.bin"
+    decomposed = model_root / "cafe\u0301.bin"
+    composed.write_bytes(b"first")
+    decomposed.write_bytes(b"second")
+    files = [composed, decomposed]
+    if reverse:
+        files.reverse()
+
+    with pytest.raises(ValueError, match="NFC"):
+        build_model_hash(ModelIdentity(provider="local", model_id="synthetic-model"), files)
+
+
 def test_model_hash_requires_immutable_revision_or_files() -> None:
     with pytest.raises(ValueError):
         build_model_hash(ModelIdentity(provider="local", model_id="synthetic-model"), [])
