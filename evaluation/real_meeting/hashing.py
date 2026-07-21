@@ -165,11 +165,13 @@ def build_experiment_id(
 def build_run_id(now: datetime, nonce: str) -> str:
     """Build a readable, unique identifier for one execution attempt."""
 
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("run datetime must be timezone-aware")
     if _RUN_NONCE_PATTERN.fullmatch(nonce) is None:
         raise ValueError(
             "run nonce must contain 1-64 ASCII letters, digits, underscores, or hyphens"
         )
-    timestamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%S.%fZ") if now.tzinfo else now.isoformat()
+    timestamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     return f"run-{timestamp}-{nonce}"
 
 
