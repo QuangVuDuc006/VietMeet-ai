@@ -6,12 +6,13 @@ import hashlib
 import json
 import os
 import re
+import stat
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from evaluation.real_meeting.privacy import ValidatedPrivateLocation
 from evaluation.real_meeting.schema import RunRecord
@@ -57,7 +58,9 @@ class ArtifactRecord:
             raise TypeError("artifact paths must use PurePosixPath")
         if not _SHA256_PATTERN.fullmatch(self.sha256):
             raise ValueError("artifact sha256 must be a prefixed lowercase SHA-256")
-        if isinstance(self.size_bytes, bool) or self.size_bytes < 0:
+        if type(self.size_bytes) is not int:
+            raise TypeError("artifact size_bytes must be an integer")
+        if self.size_bytes < 0:
             raise ValueError("artifact size_bytes must be non-negative")
 
 
@@ -89,9 +92,9 @@ class RunJournal:
             raise ValueError("a run journal requires a running initial record")
 
         run_record_path = run_path / "run.json"
-        existing_record = location.resolve_output(run_record_path)
-        if existing_record.exists():
-            raise FileExistsError("run journal already exists")
+        run_probe = location.resolve_output(run_path / "__journal_probe__")
+        if run_probe.parent.exists():
+            raise FileExistsError("run directory already exists")
 
         location.create_output_directory(run_path)
         _atomic_write(location, run_record_path, _json_bytes(record.model_dump(mode="json")))
@@ -149,7 +152,7 @@ class RunJournal:
             for failure in failures
         ]
         completed_at = datetime.now(UTC)
-        record_payload = self._record.model_dump(mode="json")
+        record_payload = self._record.model_dump(mode="python")
         record_payload.update(
             {
                 "status": state.value,
@@ -241,19 +244,141 @@ def _atomic_write(
 ) -> None:
     temporary_path = relative_path.with_name(f".{relative_path.name}.{uuid.uuid4().hex}.tmp")
     temporary = location.resolve_output(temporary_path)
+    root_identity = _path_identity(location.root)
+    parent_identity = _path_identity(temporary.parent)
+    handle = None
+    temporary_identity: tuple[object, object] | None = None
+    replaced = False
     try:
-        with open(temporary, "xb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+        handle = open(temporary, "xb")  # noqa: SIM115 - spans capability revalidation
+        try:
+            opened_metadata = os.fstat(handle.fileno())
+        except OSError:
+            raise ValueError("private temporary output identity is unavailable") from None
+        temporary_identity = _file_identity(opened_metadata)
+        temporary_identity = _verify_opened_temporary(location, temporary_path, handle)
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+        _verify_opened_temporary(location, temporary_path, handle)
+        handle.close()
+        handle = None
         target = location.resolve_output(relative_path)
         os.replace(temporary, target)
+        replaced = True
         if sync_directory:
             _fsync_directory(target.parent)
     except ValueError:
         raise
     except OSError:
         raise ValueError("private atomic write failed") from None
+    finally:
+        if handle is not None:
+            try:
+                handle.seek(0)
+                handle.truncate(0)
+                handle.flush()
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+            finally:
+                handle.close()
+        if not replaced:
+            _remove_temporary_if_identity(
+                location,
+                temporary_path,
+                temporary,
+                temporary_identity,
+                root_identity,
+                parent_identity,
+            )
+
+
+def _verify_opened_temporary(
+    location: ValidatedPrivateLocation,
+    relative_path: PurePosixPath,
+    handle: object,
+) -> tuple[object, object]:
+    current = location.resolve_output(relative_path)
+    try:
+        path_metadata = os.stat(current, follow_symlinks=False)
+        handle_metadata = os.fstat(handle.fileno())
+    except OSError:
+        raise ValueError("private temporary output identity is unavailable") from None
+    path_identity = _file_identity(path_metadata)
+    if not stat.S_ISREG(path_metadata.st_mode) or path_identity != _file_identity(handle_metadata):
+        raise ValueError("private temporary output changed during open")
+    return path_identity
+
+
+def _file_identity(metadata: object) -> tuple[object, object]:
+    return (getattr(metadata, "st_dev", None), getattr(metadata, "st_ino", None))
+
+
+def _path_identity(path: os.PathLike[str]) -> tuple[object, object]:
+    try:
+        return _file_identity(os.stat(path, follow_symlinks=False))
+    except OSError:
+        raise ValueError("private output identity is unavailable") from None
+
+
+def _remove_temporary_if_identity(
+    location: ValidatedPrivateLocation,
+    relative_path: PurePosixPath,
+    temporary: Path,
+    identity: tuple[object, object] | None,
+    root_identity: tuple[object, object],
+    parent_identity: tuple[object, object],
+) -> None:
+    if identity is None:
+        return
+    candidates = [temporary]
+    for root in _directories_with_identity(location.root.parent, root_identity):
+        expected_parent = root.joinpath(*relative_path.parent.parts)
+        candidates.append(expected_parent / relative_path.name)
+        if _safe_identity(expected_parent) != parent_identity:
+            for moved_parent in _directories_with_identity(expected_parent.parent, parent_identity):
+                candidates.append(moved_parent / relative_path.name)
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = os.path.normcase(str(candidate))
+        if key in seen:
+            continue
+        seen.add(key)
+        _unlink_if_identity(candidate, identity)
+
+
+def _directories_with_identity(parent: Path, identity: tuple[object, object]) -> list[Path]:
+    matches: list[Path] = []
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                try:
+                    metadata = os.stat(entry.path, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(metadata.st_mode) and _file_identity(metadata) == identity:
+                    matches.append(Path(entry.path))
+    except OSError:
+        return []
+    return matches
+
+
+def _safe_identity(path: Path) -> tuple[object, object] | None:
+    try:
+        return _file_identity(os.stat(path, follow_symlinks=False))
+    except OSError:
+        return None
+
+
+def _unlink_if_identity(path: Path, identity: tuple[object, object]) -> None:
+    try:
+        metadata = os.stat(path, follow_symlinks=False)
+        if stat.S_ISREG(metadata.st_mode) and _file_identity(metadata) == identity:
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def _fsync_directory(directory: os.PathLike[str]) -> None:

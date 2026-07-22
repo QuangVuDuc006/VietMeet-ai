@@ -93,6 +93,43 @@ def test_create_requires_a_running_record_and_a_new_run_path(tmp_path: Path) -> 
         RunJournal.create(location, run_path, _record())
 
 
+@pytest.mark.parametrize("existing", ["empty", "content", "checkpoint"])
+def test_create_rejects_any_preexisting_run_directory(tmp_path: Path, existing: str) -> None:
+    location = _location(tmp_path)
+    run_directory = location.root / "runs" / "synthetic_run_001"
+    run_directory.mkdir(parents=True)
+    if existing == "content":
+        (run_directory / "unexpected.json").write_text("{}\n", encoding="utf-8")
+    elif existing == "checkpoint":
+        checkpoints = run_directory / "checkpoints"
+        checkpoints.mkdir()
+        (checkpoints / "synthetic_meeting_001.json").write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="run directory already exists"):
+        RunJournal.create(location, PurePosixPath("runs/synthetic_run_001"), _record())
+
+
+def test_initial_record_commit_precedes_checkpoint_directory_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    location = _location(tmp_path)
+    real_replace = os.replace
+
+    def interrupt_initial_record(source: object, destination: object) -> None:
+        if Path(destination).name == "run.json":
+            raise OSError("synthetic initial-record interruption")
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt_initial_record)
+
+    with pytest.raises(ValueError, match="atomic write failed"):
+        RunJournal.create(location, PurePosixPath("runs/synthetic_run_001"), _record())
+
+    run_directory = location.root / "runs" / "synthetic_run_001"
+    assert not (run_directory / "run.json").exists()
+    assert not (run_directory / "checkpoints").exists()
+
+
 def test_checkpoint_is_atomic_and_duplicate_meeting_is_rejected(tmp_path: Path) -> None:
     journal = _create_journal(tmp_path)
 
@@ -142,6 +179,40 @@ def test_interrupted_checkpoint_leaves_no_partial_target_or_completion_marker(
     assert not (run_directory / "checkpoints" / "synthetic_meeting_001.json").exists()
     assert not (run_directory / "_COMPLETE").exists()
     assert _read_json(run_directory / "run.json")["status"] == "running"
+    assert list(run_directory.rglob("*.tmp")) == []
+
+
+def test_parent_swap_between_temp_resolution_and_open_leaks_no_private_bytes_or_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    checkpoint_directory = run_directory / "checkpoints"
+    replaced_directory = run_directory / "checkpoints_replaced"
+    private_canary = "PRIVATE_CHECKPOINT_PAYLOAD_CANARY"
+    real_open = open
+    swapped = False
+
+    def swap_before_open(file: object, mode: str = "r", *args: object, **kwargs: object):
+        nonlocal swapped
+        candidate = Path(file)
+        if not swapped and mode == "xb" and candidate.parent == checkpoint_directory:
+            checkpoint_directory.rename(replaced_directory)
+            checkpoint_directory.mkdir()
+            swapped = True
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", swap_before_open)
+
+    with pytest.raises(ValueError, match="changed|atomic write failed"):
+        journal.checkpoint("synthetic_meeting_001", {"private_value": private_canary})
+
+    assert swapped
+    assert list(checkpoint_directory.iterdir()) == []
+    assert list(replaced_directory.iterdir()) == []
+    assert private_canary.encode() not in b"".join(
+        path.read_bytes() for path in run_directory.rglob("*") if path.is_file()
+    )
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path case aliases only")
@@ -288,6 +359,18 @@ def test_finalize_rejects_duplicate_artifacts(tmp_path: Path) -> None:
         journal.finalize((artifact, artifact))
 
 
+@pytest.mark.parametrize("size_bytes", [True, 3.0, "3", -1])
+def test_artifact_record_strictly_rejects_non_integer_or_negative_sizes(
+    size_bytes: object,
+) -> None:
+    with pytest.raises((TypeError, ValueError), match="size_bytes"):
+        ArtifactRecord(
+            relative_path=PurePosixPath("outputs/summary.json"),
+            sha256=f"sha256:{'1' * 64}",
+            size_bytes=size_bytes,  # type: ignore[arg-type]
+        )
+
+
 def test_interrupted_complete_marker_leaves_finalized_manifest_but_no_complete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -335,6 +418,7 @@ def test_checkpoint_revalidates_parent_immediately_before_replace(
         journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
 
     assert not (journal.location.root / checkpoint_path).exists()
+    assert list(journal.location.root.rglob("*.tmp")) == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path case aliases only")
@@ -364,6 +448,7 @@ def test_checkpoint_parent_replacement_cannot_hide_behind_windows_case_alias(
         journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
 
     assert not (journal.location.root / checkpoint_path).exists()
+    assert list(journal.location.root.rglob("*.tmp")) == []
 
 
 def test_checkpoint_revalidates_root_immediately_before_replace(
@@ -389,3 +474,4 @@ def test_checkpoint_revalidates_root_immediately_before_replace(
         journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
 
     assert not (journal.location.root / checkpoint_path).exists()
+    assert list((tmp_path / "private_old").rglob("*.tmp")) == []
