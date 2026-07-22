@@ -277,6 +277,15 @@ def _atomic_write(
         target = location.resolve_output(relative_path)
         os.replace(source, target)
         replaced = True
+        target_identity = _safe_identity(target)
+        try:
+            target_data = location.read_bytes(relative_path)
+        except (FileNotFoundError, ValueError):
+            _unlink_if_identity(target, target_identity)
+            raise ValueError("private atomic write verification failed") from None
+        if target_identity != temporary_identity or target_data != data:
+            _unlink_if_identity(target, target_identity)
+            raise ValueError("private atomic write verification failed")
         if sync_directory:
             _fsync_directory(target.parent)
     except ValueError:

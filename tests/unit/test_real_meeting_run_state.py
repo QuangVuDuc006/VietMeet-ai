@@ -255,6 +255,38 @@ def test_temp_substitution_after_close_before_replace_cannot_publish_attacker_by
     )
 
 
+def test_replace_boundary_substitution_is_detected_and_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    checkpoint = run_directory / "checkpoints" / "synthetic_meeting_001.json"
+    attacker_bytes = b"attacker-replace-boundary"
+    real_replace = os.replace
+    substituted = False
+
+    def substitute_at_replace(source: object, destination: object) -> None:
+        nonlocal substituted
+        source_path = Path(source)
+        if Path(destination) == checkpoint and not substituted:
+            source_path.unlink()
+            source_path.write_bytes(attacker_bytes)
+            substituted = True
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", substitute_at_replace)
+
+    with pytest.raises(ValueError, match="atomic write verification failed"):
+        journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
+
+    assert substituted
+    assert not checkpoint.exists()
+    assert not (run_directory / "_COMPLETE").exists()
+    assert attacker_bytes not in b"".join(
+        path.read_bytes() for path in run_directory.rglob("*") if path.is_file()
+    )
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows path case aliases only")
 def test_checkpoint_ids_cannot_bypass_duplicates_with_windows_case_alias(
     tmp_path: Path,
