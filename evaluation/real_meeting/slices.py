@@ -38,12 +38,13 @@ class SlicePolicy:
     def __post_init__(self) -> None:
         if self.version != "real-meeting-slices-v1":
             raise ValueError("unsupported slice policy version")
-        for name, value in (
-            ("min_duration_ms", self.min_duration_ms),
-            ("min_meetings", self.min_meetings),
+        if (
+            type(self.min_duration_ms) is not int
+            or self.min_duration_ms != 1_800_000
+            or type(self.min_meetings) is not int
+            or self.min_meetings != 3
         ):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
+            raise ValueError("real-meeting-slices-v1 thresholds are frozen")
         if self.low_support_action not in {"mark_preliminary", "suppress"}:
             raise ValueError("low_support_action is invalid")
         if (

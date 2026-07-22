@@ -86,6 +86,22 @@ def test_support_policy_marks_below_either_threshold_preliminary_at_strict_bound
     )
 
 
+@pytest.mark.parametrize(
+    "override",
+    (
+        {"min_duration_ms": 1_799_999},
+        {"min_duration_ms": 1_800_001},
+        {"min_duration_ms": 1_800_000.0},
+        {"min_meetings": 2},
+        {"min_meetings": 4},
+        {"min_meetings": 3.0},
+    ),
+)
+def test_public_v1_policy_rejects_every_threshold_override(override) -> None:
+    with pytest.raises(ValueError, match="real-meeting-slices-v1 thresholds"):
+        SlicePolicy(**override)
+
+
 def test_policy_can_suppress_low_support_slice_scores() -> None:
     reports = build_slice_reports(
         (_evaluation("one"),),

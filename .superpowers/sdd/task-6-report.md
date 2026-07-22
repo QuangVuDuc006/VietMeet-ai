@@ -95,3 +95,59 @@ Entity metrics intentionally require explicit aligned spans and cannot provide P
 versioned hypothesis extractor and private alias lexicon exist. Bootstrap intervals measure
 meeting-cluster sampling uncertainty only; they do not substitute for the incomplete private
 360-minute adjudicated collection or frozen six-hour benchmark. No real accuracy claim is made.
+
+## QA-review remediation — canonical emptiness, frozen policy, and stronger evidence
+
+### RED
+
+Every behavior change was preceded by an isolated failing regression.
+
+- Canonical empty-hypothesis handling: exit 1, `1 failed in 0.31s`. Raw empty and whitespace-only
+  hypotheses were recognized, but punctuation-only `...?!` normalized to an empty scoring stream
+  while `empty_hypothesis` remained false.
+- Frozen public v1 thresholds: exit 1, `4 failed in 0.47s`. Values immediately below and above
+  both frozen support thresholds were accepted. A second strict-type regression exposed Python's
+  numeric equality aliasing (`1800000.0 == 1800000`, `3.0 == 3`): exit 1,
+  `2 failed, 4 passed in 0.38s`.
+- Canonical entity reference: exit 1, `1 failed in 0.48s`. A punctuation-only reference entity was
+  accepted even though it contained no token after the benchmark's punctuation normalization.
+
+The requested statistical test strengthening required no production workaround: the existing
+pooled-count implementation already satisfied a new three-meeting case with four distinct
+normalized-WER results for corpus micro, meeting macro, median, and worst. The bootstrap test now
+independently reconstructs lower and upper bounds for all four canonical metrics from the exact
+10,000 fixed-seed meeting samples.
+
+### GREEN behavior
+
+- `empty_hypothesis` is now derived from `normalized_hypothesis == ""`. Raw empty, whitespace-only,
+  and punctuation-only hypotheses are all counted, and aggregate `empty_transcript_count` is
+  asserted as three.
+- Public `real-meeting-slices-v1` accepts only the exact integer thresholds 1,800,000 ms and three
+  meetings. Different values and equal-valued floats are rejected. Threshold equality remains
+  publishable because preliminary support uses strict `<` comparisons.
+- `EntitySpanPair` requires its reference span to contain at least one token after canonical
+  punctuation normalization. An empty hypothesis remains valid and scores as entity deletion.
+  Empty entity collections retain the explicit perfect empty-set token/span convention.
+- Entity precision, recall, and F1 tests assert both structured `not_available` status and the exact
+  reason `hypothesis_entity_extractor_and_alias_lexicon_not_versioned`.
+
+Focused command:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_scoring.py tests\unit\test_real_meeting_bootstrap.py tests\unit\test_real_meeting_slices.py -q
+```
+
+Exact result: exit 0, `24 passed in 1.17s`.
+
+Focused plus Task 6 normalization/metrics and Task 5 reference/agreement regressions:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_scoring.py tests\unit\test_real_meeting_bootstrap.py tests\unit\test_real_meeting_slices.py tests\unit\test_evaluation_normalization.py tests\unit\test_evaluation_metrics.py tests\unit\test_real_meeting_reference.py tests\unit\test_real_meeting_agreement.py -q
+```
+
+Fresh final result: exit 0, `98 passed in 8.17s`.
+
+Fresh remediation quality results: Ruff lint reported `All checks passed!`; Ruff format reported
+`6 files already formatted`; `git diff --check` exited 0 with only the repository's existing
+LF-to-CRLF working-copy warnings.

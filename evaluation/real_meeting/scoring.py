@@ -133,6 +133,8 @@ class EntitySpanPair:
     def __post_init__(self) -> None:
         if not isinstance(self.reference_span, str) or not isinstance(self.hypothesis_span, str):
             raise TypeError("entity spans must be strings")
+        if not normalize_punctuation(self.reference_span):
+            raise ValueError("reference entity span must contain a canonical token")
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,7 +248,7 @@ def score_meeting(reference: ScorableReference, hypothesis: str) -> MeetingScore
         substitution_events=substitutions,
         deletion_events=deletions,
         insertion_sequences=insertions,
-        empty_hypothesis=hypothesis.strip() == "",
+        empty_hypothesis=normalized_hypothesis == "",
     )
 
 

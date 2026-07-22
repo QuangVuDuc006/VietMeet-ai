@@ -52,21 +52,40 @@ def test_score_meeting_reports_exact_alignment_counts_and_empty_transcript() -> 
     assert empty.empty_hypothesis is True
 
 
-def test_aggregate_uses_pooled_micro_and_separate_meeting_statistics() -> None:
-    short = score_meeting(_reference("short", "a"), "a extra")
-    long = score_meeting(
-        _reference("long", "one two three four five six seven eight nine"),
-        "one two three four five six seven eight nine",
+def test_normalized_empty_hypotheses_all_count_as_empty_transcripts() -> None:
+    scores = tuple(
+        score_meeting(_reference(f"empty_{index}", "xin chao"), hypothesis)
+        for index, hypothesis in enumerate(("", " \n\t ", "...?!"))
     )
 
-    summary = aggregate_scores((short, long), frozen_failures=0)
+    assert all(score.empty_hypothesis for score in scores)
+    assert aggregate_scores(scores, frozen_failures=0).error_analysis.empty_transcript_count == 3
+
+
+def test_aggregate_uses_pooled_micro_and_separate_meeting_statistics() -> None:
+    short = score_meeting(_reference("short", "a"), "a extra")
+    medium = score_meeting(_reference("medium", "a b"), "a x")
+    long = score_meeting(_reference("long", "a b c d"), "a b c x")
+
+    summary = aggregate_scores((short, medium, long), frozen_failures=0)
 
     assert summary.headline_metrics is not None
-    assert summary.headline_metrics.as_dict()["normalized_wer"] == pytest.approx(0.1)
-    assert summary.meeting_macro.as_dict()["normalized_wer"] == pytest.approx(0.5)
+    assert summary.headline_metrics.as_dict()["normalized_wer"] == pytest.approx(3 / 7)
+    assert summary.meeting_macro.as_dict()["normalized_wer"] == pytest.approx(7 / 12)
     assert summary.meeting_median.as_dict()["normalized_wer"] == pytest.approx(0.5)
     assert summary.meeting_worst.as_dict()["normalized_wer"] == pytest.approx(1.0)
-    assert summary.normalized_words.reference_units == 10
+    assert (
+        len(
+            {
+                summary.headline_metrics.normalized_wer,
+                summary.meeting_macro.normalized_wer,
+                summary.meeting_median.normalized_wer,
+                summary.meeting_worst.normalized_wer,
+            }
+        )
+        == 4
+    )
+    assert summary.normalized_words.reference_units == 7
 
 
 def test_frozen_failure_nullifies_headlines_instead_of_scoring_successful_subset() -> None:
@@ -109,6 +128,32 @@ def test_entity_metrics_require_explicit_aligned_spans_and_leave_prf_unavailable
     assert metrics.precision.status == "not_available"
     assert metrics.recall.status == "not_available"
     assert metrics.f1.status == "not_available"
+    assert (
+        metrics.precision.reason
+        == metrics.recall.reason
+        == metrics.f1.reason
+        == "hypothesis_entity_extractor_and_alias_lexicon_not_versioned"
+    )
+
+
+def test_entity_reference_span_must_contain_a_canonical_token() -> None:
+    with pytest.raises(ValueError, match="reference entity span"):
+        EntitySpanPair("...?!", "anything")
+
+
+def test_entity_empty_hypothesis_is_a_deletion_and_empty_collection_is_perfect() -> None:
+    deleted = score_entity_spans((EntitySpanPair("ha noi", ""),))
+    empty = score_entity_spans(())
+
+    assert deleted.token_accuracy == 0.0
+    assert deleted.span_exact_match == 0.0
+    assert deleted.reference_token_count == 2
+    assert deleted.matched_token_count == 0
+    assert empty.token_accuracy == 1.0
+    assert empty.span_exact_match == 1.0
+    assert empty.reference_token_count == empty.matched_token_count == 0
+    assert empty.span_count == empty.exact_span_count == 0
+    assert empty.precision.status == empty.recall.status == empty.f1.status == "not_available"
 
 
 def test_scoring_rejects_invalid_inputs_and_duplicate_meeting_identities() -> None:

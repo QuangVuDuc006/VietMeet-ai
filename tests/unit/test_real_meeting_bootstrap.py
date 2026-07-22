@@ -58,18 +58,28 @@ def test_cluster_bootstrap_is_fixed_seed_deterministic_and_pools_counts() -> Non
     second = cluster_bootstrap(scores, repetitions=10_000, seed=7)
 
     rng = random.Random(7)
-    expected_rates = []
+    count_fields = {
+        "normalized_wer": "normalized_words",
+        "normalized_cer": "normalized_characters",
+        "semantic_normalized_wer": "semantic_normalized_words",
+        "semantic_normalized_cer": "semantic_normalized_characters",
+    }
+    expected_rates = {metric_name: [] for metric_name in count_fields}
     for _ in range(10_000):
         sample = rng.choices(scores, k=len(scores))
-        errors = sum(item.normalized_words.error_count for item in sample)
-        units = sum(item.normalized_words.reference_units for item in sample)
-        expected_rates.append(errors / units)
+        for metric_name, field_name in count_fields.items():
+            statistics = [getattr(item, field_name) for item in sample]
+            errors = sum(item.error_count for item in statistics)
+            units = sum(item.reference_units for item in statistics)
+            expected_rates[metric_name].append(errors / units)
 
     assert first == second
     assert first.repetitions == 10_000
     assert first.seed == 7
-    assert first.normalized_wer.lower == pytest.approx(_linear_percentile(expected_rates, 0.025))
-    assert first.normalized_wer.upper == pytest.approx(_linear_percentile(expected_rates, 0.975))
+    for metric_name, rates in expected_rates.items():
+        interval = getattr(first, metric_name)
+        assert interval.lower == pytest.approx(_linear_percentile(rates, 0.025))
+        assert interval.upper == pytest.approx(_linear_percentile(rates, 0.975))
 
 
 @pytest.mark.parametrize(
