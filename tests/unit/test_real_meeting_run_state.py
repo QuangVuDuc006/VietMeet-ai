@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from evaluation.real_meeting import run_state as run_state_module
 from evaluation.real_meeting.privacy import validate_private_root
 from evaluation.real_meeting.run_state import (
     ArtifactRecord,
@@ -215,6 +216,45 @@ def test_parent_swap_between_temp_resolution_and_open_leaks_no_private_bytes_or_
     )
 
 
+def test_temp_substitution_after_close_before_replace_cannot_publish_attacker_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    checkpoint_directory = run_directory / "checkpoints"
+    private_canary = "PRIVATE_CHECKPOINT_PAYLOAD_CANARY"
+    attacker_bytes = b"attacker-substitution"
+    real_resolve_output = type(journal.location).resolve_output
+    temporary_resolutions = 0
+    substituted = False
+
+    def substitute_after_close(location, relative_path: PurePosixPath):
+        nonlocal temporary_resolutions, substituted
+        if (
+            relative_path.parent == PurePosixPath("runs/synthetic_run_001/checkpoints")
+            and relative_path.name.startswith(".synthetic_meeting_001.json.")
+            and relative_path.name.endswith(".tmp")
+        ):
+            temporary_resolutions += 1
+        resolved = real_resolve_output(location, relative_path)
+        if temporary_resolutions == 4 and not substituted:
+            resolved.unlink()
+            resolved.write_bytes(attacker_bytes)
+            substituted = True
+        return resolved
+
+    monkeypatch.setattr(type(journal.location), "resolve_output", substitute_after_close)
+
+    with pytest.raises(ValueError, match="temporary output changed"):
+        journal.checkpoint("synthetic_meeting_001", {"private_value": private_canary})
+
+    assert substituted
+    assert not (checkpoint_directory / "synthetic_meeting_001.json").exists()
+    assert private_canary.encode() not in b"".join(
+        path.read_bytes() for path in run_directory.rglob("*") if path.is_file()
+    )
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows path case aliases only")
 def test_checkpoint_ids_cannot_bypass_duplicates_with_windows_case_alias(
     tmp_path: Path,
@@ -347,6 +387,30 @@ def test_finalize_detects_artifact_corruption_before_writing_manifest(tmp_path: 
 
     run_directory = journal.location.root / "runs" / "synthetic_run_001"
     assert not (run_directory / "artifacts.json").exists()
+    assert not (run_directory / "_COMPLETE").exists()
+
+
+def test_finalize_rechecks_artifacts_before_publishing_complete_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    artifact_path = PurePosixPath("outputs/summary.json")
+    artifact = _artifact(journal.location, artifact_path, b"original\n")
+    journal.transition(RunState.COMPLETED, failures=())
+    real_atomic_write = run_state_module._atomic_write
+
+    def mutate_after_manifest(location, relative_path, data, **kwargs):
+        real_atomic_write(location, relative_path, data, **kwargs)
+        if relative_path == PurePosixPath("runs/synthetic_run_001/artifacts.json"):
+            location.resolve_output(artifact_path).write_bytes(b"mutated\n")
+
+    monkeypatch.setattr(run_state_module, "_atomic_write", mutate_after_manifest)
+
+    with pytest.raises(ValueError, match="artifact changed before completion"):
+        journal.finalize((artifact,))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert (run_directory / "artifacts.json").is_file()
     assert not (run_directory / "_COMPLETE").exists()
 
 

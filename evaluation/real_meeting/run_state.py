@@ -213,6 +213,14 @@ class RunJournal:
             self.run_path / "artifacts.json",
             _json_bytes({"artifacts": inventory}),
         )
+        for artifact in ordered:
+            try:
+                current_data = self.location.read_bytes(artifact.relative_path)
+            except (FileNotFoundError, ValueError):
+                raise ValueError("artifact changed before completion") from None
+            current_digest = f"sha256:{hashlib.sha256(current_data).hexdigest()}"
+            if len(current_data) != artifact.size_bytes or current_digest != artifact.sha256:
+                raise ValueError("artifact changed before completion")
         _atomic_write(
             self.location,
             self.run_path / "_COMPLETE",
@@ -263,8 +271,11 @@ def _atomic_write(
         _verify_opened_temporary(location, temporary_path, handle)
         handle.close()
         handle = None
+        source = location.resolve_output(temporary_path)
+        if _safe_identity(source) != temporary_identity:
+            raise ValueError("private temporary output changed before replace")
         target = location.resolve_output(relative_path)
-        os.replace(temporary, target)
+        os.replace(source, target)
         replaced = True
         if sync_directory:
             _fsync_directory(target.parent)
