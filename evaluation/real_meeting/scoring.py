@@ -91,6 +91,13 @@ class MeetingScore:
             self.semantic_normalized_characters,
         ):
             _validate_edit_statistics(statistics_value)
+        if type(self.empty_hypothesis) is not bool:
+            raise TypeError("empty_hypothesis must be an exact boolean")
+        _validate_meeting_diagnostics(
+            self.substitution_events,
+            self.deletion_events,
+            self.insertion_sequences,
+        )
 
     @property
     def rates(self) -> AccuracyRates:
@@ -156,6 +163,39 @@ def _validate_edit_statistics(value: EditStatistics) -> None:
     for count in (value.hits, value.substitutions, value.deletions, value.insertions):
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError("edit counts must be non-negative integers")
+
+
+def _is_token(value: object) -> bool:
+    return (
+        type(value) is str and bool(value) and not any(character.isspace() for character in value)
+    )
+
+
+def _validate_meeting_diagnostics(
+    substitutions: object,
+    deletions: object,
+    insertions: object,
+) -> None:
+    if type(substitutions) is not tuple:
+        raise TypeError("MeetingScore diagnostics must use immutable tuples")
+    if any(
+        type(event) is not tuple or len(event) != 2 or not all(_is_token(token) for token in event)
+        for event in substitutions
+    ):
+        raise ValueError("MeetingScore diagnostics contain a malformed substitution")
+    if type(deletions) is not tuple:
+        raise TypeError("MeetingScore diagnostics must use immutable tuples")
+    if any(not _is_token(token) for token in deletions):
+        raise ValueError("MeetingScore diagnostics contain a malformed deletion")
+    if type(insertions) is not tuple:
+        raise TypeError("MeetingScore diagnostics must use immutable tuples")
+    if any(
+        type(sequence) is not tuple
+        or not sequence
+        or not all(_is_token(token) for token in sequence)
+        for sequence in insertions
+    ):
+        raise ValueError("MeetingScore diagnostics contain a malformed insertion sequence")
 
 
 def _statistics_from_words(output: jiwer.WordOutput) -> EditStatistics:

@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -165,3 +166,44 @@ def test_scoring_rejects_invalid_inputs_and_duplicate_meeting_identities() -> No
         aggregate_scores((score,), frozen_failures=-1)
     with pytest.raises(TypeError, match="hypothesis"):
         score_meeting(_reference("bad", "a"), math.nan)  # type: ignore[arg-type]
+
+
+def test_meeting_score_requires_an_exact_boolean_empty_flag() -> None:
+    score = score_meeting(_reference("bool_contract", "a"), "a")
+
+    with pytest.raises(TypeError, match="empty_hypothesis"):
+        replace(score, empty_hypothesis=1)
+
+
+@pytest.mark.parametrize(
+    "override",
+    (
+        {"substitution_events": [("a", "b")]},
+        {"substitution_events": (["a", "b"],)},
+        {"substitution_events": (("a",),)},
+        {"substitution_events": (("a", "b", "c"),)},
+        {"substitution_events": (("a", 1),)},
+        {"deletion_events": ["a"]},
+        {"deletion_events": (1,)},
+        {"deletion_events": ("",)},
+        {"insertion_sequences": [("a",)]},
+        {"insertion_sequences": (["a"],)},
+        {"insertion_sequences": ((),)},
+        {"insertion_sequences": (("a", 1),)},
+    ),
+)
+def test_meeting_score_rejects_mutable_or_malformed_nested_diagnostics(override) -> None:
+    score = score_meeting(_reference("nested_contract", "a"), "a")
+
+    with pytest.raises((TypeError, ValueError), match="MeetingScore diagnostics"):
+        replace(score, **override)
+
+
+def test_scored_meeting_diagnostics_are_canonical_immutable_tuples() -> None:
+    score = score_meeting(_reference("canonical", "a b"), "a x extra")
+
+    assert type(score.substitution_events) is tuple
+    assert all(type(event) is tuple and len(event) == 2 for event in score.substitution_events)
+    assert type(score.deletion_events) is tuple
+    assert type(score.insertion_sequences) is tuple
+    assert all(type(sequence) is tuple for sequence in score.insertion_sequences)

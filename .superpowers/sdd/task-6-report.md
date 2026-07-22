@@ -151,3 +151,71 @@ Fresh final result: exit 0, `98 passed in 8.17s`.
 Fresh remediation quality results: Ruff lint reported `All checks passed!`; Ruff format reported
 `6 files already formatted`; `git diff --check` exited 0 with only the repository's existing
 LF-to-CRLF working-copy warnings.
+
+## Architect-review remediation — failed slices and strict public contracts
+
+### RED
+
+The behavior changes were isolated and observed failing before production edits.
+
+- A failed frozen meeting represented with `score=None` was rejected by `MeetingEvaluation` before
+  slice aggregation: exit 1, `1 failed in 0.19s`.
+- The frozen public category names differed from the reviewed contract, and duplicate, reserved,
+  path-like, formula-like, control-bearing, spaced, and overlength labels were all accepted: exit
+  1, `13 failed in 0.42s`.
+- `MeetingScore` accepted integer truth values, top-level lists, nested lists, malformed
+  substitution pairs, empty/non-string deletion tokens, and malformed insertion sequences: exit
+  1, `13 failed, 10 deselected in 0.31s`.
+
+The new semantic bootstrap fixture passed against the existing production implementation. It is a
+coverage remediation rather than a production workaround: a Vietnamese cardinal reference and
+digit hypothesis have nonzero normalized errors but zero semantic-normalized errors, so a future
+normalized/semantic interval-field swap will fail deterministically.
+
+### GREEN behavior
+
+- `MeetingEvaluation.score` is optional only to represent a failed frozen meeting. Identity,
+  duration, and all slice memberships remain mandatory. Overall and category reports count every
+  meeting and its duration; each report pools only available scores while passing its exact failed
+  meeting count to `aggregate_scores`. Any affected headline is therefore exactly `None`, including
+  failed-only slices, and never describes the successful subset. A success-only slice retains zero
+  failures and a non-null headline, proving failure propagation is per slice rather than global.
+- Public `real-meeting-slices-v1` freezes the exact ordered categories `domain`,
+  `capture_condition`, `capture_facets`, `speaker_count_bucket`, `noise_level`, `reverb_level`,
+  `overlap_level`, `accent`, `code_switch_level`, `duration_bucket`, and `original_format`.
+  Missing, unknown, reserved, or reordered policy categories are rejected.
+- Meeting memberships must contain exactly the v1 category set. Labels are exact immutable tuples
+  of unique 1–64 character ASCII safe tokens matching
+  `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`. Reserved `__all__`, control characters, path separators,
+  spreadsheet formula prefixes, whitespace, duplicates, and mutable containers are rejected.
+  Final report identities are defensively checked for unique `(category, label)` pairs.
+- `MeetingScore.empty_hypothesis` must be an exact boolean. Substitutions must be an exact outer
+  tuple of exact two-string tuples, deletions an exact tuple of nonempty string tokens, and inserted
+  sequences an exact outer tuple of nonempty exact string tuples. Mutable or malformed nested
+  values fail during construction, before aggregation or bootstrap can consume them.
+- The two 10,000-repetition bootstrap tests now independently reconstruct every metric interval and
+  explicitly prove semantic WER/CER intervals differ from normalized WER/CER when their source
+  counts differ.
+- Alignment token diagnostics remain private-only analysis data. They must not be added to the
+  public projection; only allowlisted aggregate counts and safe category outputs may cross the
+  public reporting boundary.
+
+Focused result after implementation:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_scoring.py tests\unit\test_real_meeting_bootstrap.py tests\unit\test_real_meeting_slices.py -q
+```
+
+Exact result: exit 0, `53 passed in 0.77s`.
+
+Focused plus Task 6 normalization/metrics and Task 5 reference/agreement regressions:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_scoring.py tests\unit\test_real_meeting_bootstrap.py tests\unit\test_real_meeting_slices.py tests\unit\test_evaluation_normalization.py tests\unit\test_evaluation_metrics.py tests\unit\test_real_meeting_reference.py tests\unit\test_real_meeting_agreement.py -q
+```
+
+Fresh final result: exit 0, `127 passed in 4.38s`.
+
+Fresh architect-remediation quality results: Ruff lint reported `All checks passed!`; Ruff format
+reported `6 files already formatted`; `git diff --check` exited 0 with only the repository's
+existing LF-to-CRLF working-copy warnings.

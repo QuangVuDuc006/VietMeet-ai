@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -12,17 +13,18 @@ from evaluation.real_meeting.scoring import AccuracySummary, MeetingScore, aggre
 
 DEFAULT_SLICE_CATEGORIES = (
     "domain",
-    "primary_capture",
+    "capture_condition",
     "capture_facets",
     "speaker_count_bucket",
-    "noise",
-    "reverb",
-    "overlap",
+    "noise_level",
+    "reverb_level",
+    "overlap_level",
     "accent",
-    "code_switch",
-    "duration",
+    "code_switch_level",
+    "duration_bucket",
     "original_format",
 )
+_SAFE_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,20 +49,17 @@ class SlicePolicy:
             raise ValueError("real-meeting-slices-v1 thresholds are frozen")
         if self.low_support_action not in {"mark_preliminary", "suppress"}:
             raise ValueError("low_support_action is invalid")
-        if (
-            not isinstance(self.required_categories, tuple)
-            or not self.required_categories
-            or any(not isinstance(value, str) or not value for value in self.required_categories)
-            or len(set(self.required_categories)) != len(self.required_categories)
+        if type(self.required_categories) is not tuple or (
+            self.required_categories != DEFAULT_SLICE_CATEGORIES
         ):
-            raise ValueError("required_categories must contain unique non-empty strings")
+            raise ValueError("real-meeting-slices-v1 categories are frozen")
 
 
 @dataclass(frozen=True, slots=True)
 class MeetingEvaluation:
     meeting_id: str
     duration_ms: int
-    score: MeetingScore
+    score: MeetingScore | None
     slice_memberships: Mapping[str, tuple[str, ...]]
 
     def __post_init__(self) -> None:
@@ -72,24 +71,30 @@ class MeetingEvaluation:
             or self.duration_ms < 1
         ):
             raise ValueError("duration_ms must be a positive integer")
-        if not isinstance(self.score, MeetingScore):
-            raise TypeError("score must be a MeetingScore")
-        if self.score.meeting_id != self.meeting_id:
+        if self.score is not None and not isinstance(self.score, MeetingScore):
+            raise TypeError("score must be a MeetingScore or None")
+        if self.score is not None and self.score.meeting_id != self.meeting_id:
             raise ValueError("meeting evaluation and score identities must match")
         if not isinstance(self.slice_memberships, Mapping):
             raise TypeError("slice_memberships must be a mapping")
+        if set(self.slice_memberships) != set(DEFAULT_SLICE_CATEGORIES):
+            raise ValueError("slice categories must match real-meeting-slices-v1")
         normalized: dict[str, tuple[str, ...]] = {}
         for category, labels in self.slice_memberships.items():
-            if not isinstance(category, str) or not category:
-                raise ValueError("slice categories must be non-empty strings")
-            if isinstance(labels, (str, bytes)) or not isinstance(labels, Sequence):
-                raise TypeError("slice labels must be sequences of strings")
-            unique_labels = tuple(dict.fromkeys(labels))
-            if not unique_labels or any(
-                not isinstance(label, str) or not label for label in unique_labels
+            if type(labels) is not tuple:
+                raise TypeError("slice labels must be immutable tuples")
+            if (
+                not labels
+                or len(set(labels)) != len(labels)
+                or any(
+                    type(label) is not str
+                    or label == "__all__"
+                    or _SAFE_LABEL.fullmatch(label) is None
+                    for label in labels
+                )
             ):
-                raise ValueError("slice labels must be non-empty strings")
-            normalized[category] = unique_labels
+                raise ValueError("slice labels must be unique bounded safe tokens")
+            normalized[category] = labels
         object.__setattr__(self, "slice_memberships", MappingProxyType(normalized))
 
 
@@ -112,10 +117,12 @@ def _report(
 ) -> SliceReport:
     duration_ms = sum(meeting.duration_ms for meeting in meetings)
     preliminary = duration_ms < policy.min_duration_ms or len(meetings) < policy.min_meetings
+    scores = tuple(meeting.score for meeting in meetings if meeting.score is not None)
+    frozen_failures = len(meetings) - len(scores)
     summary = (
         None
         if preliminary and policy.low_support_action == "suppress"
-        else aggregate_scores(tuple(meeting.score for meeting in meetings), frozen_failures=0)
+        else aggregate_scores(scores, frozen_failures=frozen_failures)
     )
     return SliceReport(
         policy_version=policy.version,
@@ -159,4 +166,7 @@ def build_slice_reports(
         _report(category, label, grouped_meetings, policy)
         for (category, label), grouped_meetings in sorted(groups.items())
     )
+    identities = tuple((report.category, report.label) for report in reports)
+    if len(identities) != len(set(identities)):
+        raise RuntimeError("slice report identities must be unique")
     return tuple(reports)

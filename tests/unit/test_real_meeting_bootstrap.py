@@ -2,6 +2,7 @@ import random
 
 import pytest
 
+from evaluation.normalization import normalize_punctuation, normalize_semantic_numbers
 from evaluation.real_meeting.bootstrap import cluster_bootstrap
 from evaluation.real_meeting.reference import ScorableReference
 from evaluation.real_meeting.schema import SegmentRecord
@@ -9,6 +10,8 @@ from evaluation.real_meeting.scoring import score_meeting
 
 
 def _score(meeting_id: str, reference_text: str, hypothesis: str):
+    normalized_reference = normalize_punctuation(reference_text)
+    semantic_reference = normalize_semantic_numbers(reference_text)
     segment = SegmentRecord(
         segment_id=f"segment_{meeting_id}",
         excerpt_id=f"excerpt_{meeting_id}",
@@ -18,7 +21,7 @@ def _score(meeting_id: str, reference_text: str, hypothesis: str):
         end_ms=1_000,
         verbatim_text=reference_text,
         display_text=reference_text,
-        normalized_text=reference_text,
+        normalized_text=normalized_reference,
         overlap_role="none",
         uncertainty="certain",
         scorable=True,
@@ -29,10 +32,24 @@ def _score(meeting_id: str, reference_text: str, hypothesis: str):
         unscorable_segments=(),
         non_speech_segments=(),
         verbatim_text=reference_text,
-        normalized_text=reference_text,
-        semantic_normalized_text=reference_text,
+        normalized_text=normalized_reference,
+        semantic_normalized_text=semantic_reference,
     )
     return score_meeting(reference, hypothesis)
+
+
+def test_semantic_bootstrap_intervals_use_semantic_instead_of_normalized_counts() -> None:
+    scores = (
+        _score("semantic", "chín mươi sáu", "96"),
+        _score("exact", "alpha beta", "alpha beta"),
+    )
+
+    interval = cluster_bootstrap(scores, repetitions=10_000, seed=11)
+
+    assert interval.normalized_wer.upper == 1.0
+    assert interval.semantic_normalized_wer.upper == 0.0
+    assert interval.normalized_cer.upper > 0.0
+    assert interval.semantic_normalized_cer.upper == 0.0
 
 
 def _linear_percentile(values: list[float], probability: float) -> float:
