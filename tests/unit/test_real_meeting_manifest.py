@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from evaluation.real_meeting.hashing import DatasetClosure, build_dataset_hash, build_test_hash
 from evaluation.real_meeting.manifest import (
     RealMeetingBundle,
     load_bundle,
@@ -56,6 +57,7 @@ def _valid_bundle(tmp_path: Path) -> tuple[RealMeetingBundle, ConsentRegistry]:
     repository.mkdir()
     private.mkdir()
     (private / "audio" / "canonical").mkdir(parents=True)
+    (private / "annotations").mkdir()
     location = validate_private_root(private, repository)
 
     meetings: list[MeetingRecord] = []
@@ -78,6 +80,9 @@ def _valid_bundle(tmp_path: Path) -> tuple[RealMeetingBundle, ConsentRegistry]:
         audio_path = f"audio/canonical/{meeting_id}.wav"
         (private / audio_path).write_bytes(audio)
         digest = _digest(audio)
+        annotation = f"<ANNOTATION_DOCUMENT>synthetic-{index}</ANNOTATION_DOCUMENT>".encode()
+        annotation_path = f"annotations/{excerpt_id}.eaf"
+        (private / annotation_path).write_bytes(annotation)
         meetings.append(
             MeetingRecord(
                 meeting_id=meeting_id,
@@ -106,6 +111,9 @@ def _valid_bundle(tmp_path: Path) -> tuple[RealMeetingBundle, ConsentRegistry]:
                 split=split,
                 frozen=split == "frozen_test",
                 audio_sha256=digest,
+                annotation_state="adjudicated",
+                annotation_path=annotation_path,
+                annotation_sha256=_digest(annotation),
                 slice_labels=labels,
             )
         )
@@ -154,6 +162,7 @@ def _valid_bundle(tmp_path: Path) -> tuple[RealMeetingBundle, ConsentRegistry]:
         segments=tuple(segments),
         validation_time=_VALIDATION_TIME,
     )
+    _write_bundle_manifests(bundle)
     return bundle, _registry(location, references)
 
 
@@ -177,6 +186,67 @@ def _write_bundle_manifests(bundle: RealMeetingBundle) -> None:
             "".join(json.dumps(record.model_dump(mode="json")) + "\n" for record in records),
             encoding="utf-8",
         )
+
+
+def _expected_hash_closures(bundle: RealMeetingBundle) -> tuple[DatasetClosure, DatasetClosure]:
+    manifests = tuple(
+        PurePosixPath(f"manifests/{name}.jsonl")
+        for name in ("meetings", "excerpts", "speakers", "segments")
+    )
+    all_paths = {
+        *manifests,
+        *(PurePosixPath(meeting.canonical_audio_path) for meeting in bundle.meetings),
+        *(PurePosixPath(excerpt.annotation_path) for excerpt in bundle.excerpts),
+    }
+    dataset_records = tuple(
+        record.model_dump(mode="json")
+        for record in (*bundle.meetings, *bundle.excerpts, *bundle.speakers, *bundle.segments)
+    )
+    test_excerpts = tuple(excerpt for excerpt in bundle.excerpts if excerpt.split == "frozen_test")
+    test_meeting_ids = {excerpt.meeting_id for excerpt in test_excerpts}
+    test_excerpt_ids = {excerpt.excerpt_id for excerpt in test_excerpts}
+    test_meetings = tuple(
+        meeting for meeting in bundle.meetings if meeting.meeting_id in test_meeting_ids
+    )
+    test_speakers = tuple(
+        speaker for speaker in bundle.speakers if speaker.meeting_id in test_meeting_ids
+    )
+    test_segments = tuple(
+        segment for segment in bundle.segments if segment.excerpt_id in test_excerpt_ids
+    )
+    test_paths = {
+        *manifests,
+        *(PurePosixPath(meeting.canonical_audio_path) for meeting in test_meetings),
+        *(PurePosixPath(excerpt.annotation_path) for excerpt in test_excerpts),
+    }
+    test_records = tuple(
+        record.model_dump(mode="json")
+        for record in (*test_excerpts, *test_meetings, *test_speakers, *test_segments)
+    )
+    return (
+        DatasetClosure(tuple(sorted(all_paths)), dataset_records),
+        DatasetClosure(tuple(sorted(test_paths)), test_records),
+    )
+
+
+def _with_valid_hashes(bundle: RealMeetingBundle) -> RealMeetingBundle:
+    descriptor = bundle.dataset.model_copy(
+        update={
+            "frozen": True,
+            "frozen_at": datetime(2026, 4, 1, tzinfo=UTC),
+            "dataset_hash": "sha256:" + "0" * 64,
+            "test_hash": "sha256:" + "0" * 64,
+        }
+    )
+    unhashed = replace(bundle, dataset=descriptor)
+    dataset_closure, test_closure = _expected_hash_closures(unhashed)
+    descriptor = descriptor.model_copy(
+        update={
+            "dataset_hash": build_dataset_hash(descriptor, dataset_closure, bundle.location.root),
+            "test_hash": build_test_hash(descriptor, test_closure, bundle.location.root),
+        }
+    )
+    return replace(bundle, dataset=descriptor)
 
 
 def test_valid_bundle_passes_all_hard_gates(tmp_path: Path) -> None:
@@ -254,10 +324,12 @@ def test_loader_sanitizes_schema_errors(tmp_path: Path) -> None:
 
     assert canary not in str(caught.value)
     assert str(bundle.location.root) not in str(caught.value)
+    assert caught.value.__cause__ is None
 
 
 def test_missing_manifest_file_fails_without_disclosing_private_path(tmp_path: Path) -> None:
     bundle, _ = _valid_bundle(tmp_path)
+    (bundle.location.root / "dataset.json").unlink()
 
     with pytest.raises(FileNotFoundError) as caught:
         load_bundle(bundle.location)
@@ -384,6 +456,119 @@ def test_same_speaker_segments_must_not_overlap(tmp_path: Path) -> None:
     assert "same_speaker_overlap" in _codes(bundle, registry, verify_files=False)
 
 
+def test_excerpts_from_the_same_meeting_must_not_overlap(tmp_path: Path) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    overlapping = bundle.excerpts[0].model_copy(
+        update={"excerpt_id": "synthetic_overlapping_excerpt"}
+    )
+
+    codes = _codes(
+        replace(bundle, excerpts=(*bundle.excerpts, overlapping)),
+        registry,
+        verify_files=False,
+    )
+
+    assert "same_meeting_excerpt_overlap" in codes
+
+
+def test_canonical_audio_path_and_checksum_cannot_be_reused_across_meetings(
+    tmp_path: Path,
+) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    reused = bundle.meetings[1].model_copy(
+        update={
+            "canonical_audio_path": bundle.meetings[0].canonical_audio_path,
+            "canonical_audio_sha256": bundle.meetings[0].canonical_audio_sha256,
+            "audio_bytes": bundle.meetings[0].audio_bytes,
+        }
+    )
+
+    codes = _codes(
+        replace(bundle, meetings=(bundle.meetings[0], reused, *bundle.meetings[2:])),
+        registry,
+        verify_files=False,
+    )
+
+    assert "canonical_audio_path_reused" in codes
+    assert "canonical_audio_checksum_reused" in codes
+
+
+@pytest.mark.parametrize(
+    ("ranks", "group_ids", "expected_code"),
+    [
+        ((1, 2, 3), ("group", "group", "group"), "overlap_group_rank_zero"),
+        ((0, 2, 3), ("group", "group", "group"), "overlap_group_ranks"),
+        ((1, 0, 2), ("group", "group", "group"), "overlap_group_order"),
+        ((0, 1, 0), ("group-a", "group-a", "group-b"), "overlap_group_inconsistent"),
+    ],
+)
+def test_overlap_groups_have_one_primary_and_deterministic_contiguous_ranks(
+    tmp_path: Path,
+    ranks: tuple[int, int, int],
+    group_ids: tuple[str, str, str],
+    expected_code: str,
+) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    excerpt = bundle.excerpts[6]
+    speaker_ids = bundle.meetings[6].participant_speaker_ids
+    assert speaker_ids is not None
+    intervals = ((0, 10_000), (0, 8_000), (1_000, 7_000))
+    records = tuple(
+        SegmentRecord(
+            segment_id=f"synthetic_group_segment_{index}",
+            excerpt_id=excerpt.excerpt_id,
+            meeting_id=excerpt.meeting_id,
+            speaker_id=speaker_ids[index],
+            start_ms=start,
+            end_ms=end,
+            verbatim_text="noi dung hu cau",
+            display_text="noi dung hu cau",
+            normalized_text="noi dung hu cau",
+            overlap_role="primary" if rank == 0 else "secondary",
+            overlap_group_id=group_ids[index],
+            overlap_rank=rank,
+            uncertainty="certain",
+            scorable=True,
+            review_state="adjudicated",
+        )
+        for index, ((start, end), rank) in enumerate(zip(intervals, ranks, strict=True))
+    )
+    changed = replace(
+        bundle,
+        segments=(*bundle.segments[:6], *records, *bundle.segments[7:]),
+    )
+
+    assert expected_code in _codes(changed, registry, verify_files=False)
+
+
+def test_overlapping_speakers_cannot_omit_overlap_group_metadata(tmp_path: Path) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    excerpt = bundle.excerpts[6]
+    speaker_ids = bundle.meetings[6].participant_speaker_ids
+    assert speaker_ids is not None
+    records = tuple(
+        SegmentRecord(
+            segment_id=f"synthetic_missing_group_{index}",
+            excerpt_id=excerpt.excerpt_id,
+            meeting_id=excerpt.meeting_id,
+            speaker_id=speaker_ids[index],
+            start_ms=0,
+            end_ms=10_000,
+            verbatim_text="noi dung hu cau",
+            display_text="noi dung hu cau",
+            normalized_text="noi dung hu cau",
+            overlap_role="none",
+            uncertainty="certain",
+            scorable=True,
+            review_state="adjudicated",
+        )
+        for index in range(2)
+    )
+    changed = replace(bundle, segments=(*bundle.segments[:6], *records, *bundle.segments[7:]))
+
+    assert "overlap_group_missing" in _codes(changed, registry, verify_files=False)
+
+
 def test_exact_byte_size_and_checksum_are_verified(tmp_path: Path) -> None:
     bundle, registry = _valid_bundle(tmp_path)
     audio_path = bundle.location.root / bundle.meetings[0].canonical_audio_path
@@ -458,6 +643,52 @@ def test_hash_mismatches_are_reported_for_frozen_descriptor(tmp_path: Path) -> N
     assert "test_hash_mismatch" in codes
 
 
+def test_valid_dataset_and_test_closure_hashes_are_accepted(tmp_path: Path) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    bundle = _with_valid_hashes(bundle)
+
+    codes = _codes(bundle, registry)
+
+    assert "dataset_hash_mismatch" not in codes
+    assert "test_hash_mismatch" not in codes
+
+
+@pytest.mark.parametrize("kind", ["manifest", "annotation"])
+def test_one_byte_private_closure_mutation_invalidates_hashes(tmp_path: Path, kind: str) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    bundle = _with_valid_hashes(bundle)
+    if kind == "manifest":
+        target = bundle.location.root / "manifests" / "segments.jsonl"
+    else:
+        target = bundle.location.root / bundle.excerpts[6].annotation_path
+    target.write_bytes(target.read_bytes() + b"x")
+
+    codes = _codes(bundle, registry)
+
+    assert "dataset_hash_mismatch" in codes
+    assert "test_hash_mismatch" in codes
+    if kind == "annotation":
+        assert "annotation_checksum_mismatch" in codes
+
+
+def test_file_verification_and_hashing_use_capability_owned_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    bundle = _with_valid_hashes(bundle)
+
+    def forbidden(*args: object, **kwargs: object) -> object:
+        raise AssertionError("unconfined Path.read_* helper was called")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(Path, "read_text", forbidden)
+
+    codes = _codes(bundle, registry)
+
+    assert "dataset_hash_mismatch" not in codes
+    assert "test_hash_mismatch" not in codes
+
+
 def test_consent_fails_closed_before_hashing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -467,8 +698,7 @@ def test_consent_fails_closed_before_hashing(
     def forbidden_hash(*args: object, **kwargs: object) -> str:
         raise AssertionError("hashing happened before consent passed")
 
-    monkeypatch.setattr("evaluation.real_meeting.manifest.build_dataset_hash", forbidden_hash)
-    monkeypatch.setattr("evaluation.real_meeting.manifest.build_test_hash", forbidden_hash)
+    monkeypatch.setattr("evaluation.real_meeting.manifest._hash_closure", forbidden_hash)
 
     issues = validate_bundle(bundle, registry)
 
@@ -566,8 +796,9 @@ def test_hard_quota_failures_are_reported(
     elif mutation == "double":
         bundle = replace(
             bundle,
-            segments=tuple(
-                segment.model_copy(update={"review_state": "draft"}) for segment in bundle.segments
+            excerpts=tuple(
+                excerpt.model_copy(update={"annotation_state": "draft"})
+                for excerpt in bundle.excerpts
             ),
         )
     elif mutation == "unscorable":
@@ -609,7 +840,7 @@ def test_hard_quota_failures_are_reported(
     assert expected_code in _codes(bundle, registry, verify_files=False)
 
 
-def test_domain_accent_and_capture_shortfalls_are_warnings_not_hard_failures(
+def test_no_unversioned_soft_target_threshold_is_invented(
     tmp_path: Path,
 ) -> None:
     bundle, registry = _valid_bundle(tmp_path)
@@ -633,12 +864,7 @@ def test_domain_accent_and_capture_shortfalls_are_warnings_not_hard_failures(
         replace(bundle, meetings=meetings, excerpts=excerpts), registry, verify_files=False
     )
 
-    assert {issue.code for issue in issues} >= {
-        "target_deviation_domain",
-        "target_deviation_accent",
-        "target_deviation_capture",
-    }
-    assert all("quota" not in issue.code for issue in issues)
+    assert not any(issue.code.startswith("target_deviation_") for issue in issues)
 
 
 def test_validation_issues_never_include_private_paths_text_or_subject_keys(
@@ -691,6 +917,10 @@ def test_gitignore_blocks_private_bundle_artifacts_but_preserves_examples() -> N
         "evaluation/datasets/real_meeting_v1/checkpoints/meeting.json",
         "evaluation/datasets/real_meeting_v1/resource_traces/resources.jsonl",
         "evaluation/datasets/real_meeting_v1/reports/private/report.md",
+        "evaluation/datasets/real_meeting_v1/audio/original/source.wav",
+        "evaluation/datasets/real_meeting_v1/audio/canonical/meeting.wav",
+        "evaluation/datasets/real_meeting_v1/consent/registry.json",
+        "evaluation/datasets/real_meeting_v1/subject_mappings/subjects.json",
     )
     for relative_path in private_paths:
         result = subprocess.run(

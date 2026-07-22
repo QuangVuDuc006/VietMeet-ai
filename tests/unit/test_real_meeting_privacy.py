@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,6 +84,78 @@ def test_confined_input_rejects_symlink_or_reparse_escape(tmp_path: Path) -> Non
 
     with pytest.raises(ValueError, match="link or reparse"):
         location.resolve_input(PurePosixPath("link/secret.txt"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction semantics only")
+def test_confined_input_rejects_a_real_windows_junction(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("synthetic", encoding="utf-8")
+    junction = location.root / "junction"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        reason = (result.stderr or result.stdout or "host rejected mklink /J").strip()
+        pytest.skip(f"host cannot create a Windows junction: {reason}")
+    try:
+        with pytest.raises(ValueError, match="link or reparse"):
+            location.resolve_input(PurePosixPath("junction/secret.txt"))
+    finally:
+        os.rmdir(junction)
+
+
+def test_capability_owned_reads_do_not_delegate_to_path_read_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    location = _location(tmp_path)
+    (location.root / "safe.txt").write_bytes("nội dung hư cấu".encode())
+
+    def forbidden(*args: object, **kwargs: object) -> object:
+        raise AssertionError("unconfined Path.read_* helper was called")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(Path, "read_text", forbidden)
+
+    assert location.read_bytes(PurePosixPath("safe.txt")) == "nội dung hư cấu".encode()
+    assert location.read_text(PurePosixPath("safe.txt")) == "nội dung hư cấu"
+
+
+def test_capability_owned_read_compares_open_handle_identity_after_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    location = _location(tmp_path)
+    (location.root / "safe.bin").write_bytes(b"synthetic")
+    monkeypatch.setattr(
+        "evaluation.real_meeting.privacy.os.fstat",
+        lambda _descriptor: SimpleNamespace(st_dev=-1, st_ino=-1),
+    )
+
+    with pytest.raises(ValueError, match="changed during open"):
+        location.read_bytes(PurePosixPath("safe.bin"))
+
+
+def test_capability_owned_read_sanitizes_filesystem_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    location = _location(tmp_path)
+    (location.root / "safe.bin").write_bytes(b"synthetic")
+    canary = "PRIVATE_PATH_CANARY"
+
+    def fail_open(*args: object, **kwargs: object) -> object:
+        raise OSError(canary)
+
+    monkeypatch.setattr("builtins.open", fail_open)
+
+    with pytest.raises(ValueError) as caught:
+        location.read_bytes(PurePosixPath("safe.bin"))
+
+    assert canary not in str(caught.value)
+    assert caught.value.__cause__ is None
 
 
 def test_output_parent_is_revalidated_after_parent_replacement(tmp_path: Path) -> None:
@@ -293,6 +367,17 @@ def test_consent_registry_rejects_duplicate_json_keys(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="duplicate JSON key"):
         ConsentRegistry.load(location, PurePosixPath("consent.json"))
+
+
+def test_consent_parse_errors_do_not_chain_private_payload_exceptions(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    (location.root / "consent.json").write_text("{PRIVATE_CANARY", encoding="utf-8")
+
+    with pytest.raises(ValueError) as caught:
+        ConsentRegistry.load(location, PurePosixPath("consent.json"))
+
+    assert "PRIVATE_CANARY" not in str(caught.value)
+    assert caught.value.__cause__ is None
 
 
 def test_private_location_stores_resolved_roots(tmp_path: Path) -> None:

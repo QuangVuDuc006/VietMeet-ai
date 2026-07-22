@@ -44,6 +44,9 @@ def test_strict_records_accept_one_valid_instance_each(tmp_path) -> None:
         split="dev",
         frozen=False,
         audio_sha256="sha256:" + "b" * 64,
+        annotation_state="adjudicated",
+        annotation_path="annotations/synthetic_rm_excerpt_001.eaf",
+        annotation_sha256="sha256:" + "1" * 64,
     )
     speaker = SpeakerRecord(
         speaker_id="synthetic_rm_speaker_001",
@@ -124,6 +127,9 @@ def test_strict_records_accept_one_valid_instance_each(tmp_path) -> None:
                 "split": "training",
                 "frozen": False,
                 "audio_sha256": "sha256:" + "b" * 64,
+                "annotation_state": "adjudicated",
+                "annotation_path": "annotations/synthetic_rm_excerpt_001.eaf",
+                "annotation_sha256": "sha256:" + "1" * 64,
             },
         ),
     ],
@@ -143,6 +149,39 @@ def test_excerpt_requires_exactly_twenty_minutes() -> None:
             split="dev",
             frozen=False,
             audio_sha256="sha256:" + "b" * 64,
+            annotation_state="adjudicated",
+            annotation_path="annotations/synthetic_rm_excerpt_001.eaf",
+            annotation_sha256="sha256:" + "1" * 64,
+        )
+
+
+def test_excerpt_requires_annotation_provenance_and_state() -> None:
+    with pytest.raises(ValidationError):
+        ExcerptRecord(
+            excerpt_id="synthetic_rm_excerpt_001",
+            meeting_id="synthetic_rm_meeting_001",
+            start_ms=0,
+            end_ms=1_200_000,
+            split="dev",
+            frozen=False,
+            audio_sha256="sha256:" + "b" * 64,
+        )
+
+
+@pytest.mark.parametrize("annotation_state", ["single_annotated", "private_state"])
+def test_excerpt_rejects_unapproved_annotation_states(annotation_state: str) -> None:
+    with pytest.raises(ValidationError):
+        ExcerptRecord(
+            excerpt_id="synthetic_rm_excerpt_001",
+            meeting_id="synthetic_rm_meeting_001",
+            start_ms=0,
+            end_ms=1_200_000,
+            split="dev",
+            frozen=False,
+            audio_sha256="sha256:" + "b" * 64,
+            annotation_state=annotation_state,
+            annotation_path="annotations/synthetic_rm_excerpt_001.eaf",
+            annotation_sha256="sha256:" + "1" * 64,
         )
 
 

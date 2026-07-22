@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from dataclasses import dataclass
 from datetime import datetime
@@ -57,6 +58,10 @@ def _assert_no_links(path: Path) -> None:
             raise ValueError("private path contains a link or reparse point")
 
 
+def _file_identity(metadata: object) -> tuple[object, object]:
+    return (getattr(metadata, "st_dev", None), getattr(metadata, "st_ino", None))
+
+
 def _validate_relative_path(relative_path: PurePosixPath) -> None:
     if not isinstance(relative_path, PurePosixPath):
         raise TypeError("private paths must use PurePosixPath")
@@ -96,9 +101,41 @@ class ValidatedPrivateLocation:
         """Resolve an existing regular input without exposing its path on failure."""
 
         resolved = self._resolve(relative_path)
-        if not resolved.is_file() or _is_link_or_reparse(resolved):
+        try:
+            regular_file = resolved.is_file()
+        except OSError:
+            regular_file = False
+        if not regular_file or _is_link_or_reparse(resolved):
             raise FileNotFoundError("private input does not exist or is not a regular file")
         return resolved
+
+    def read_bytes(self, relative_path: PurePosixPath) -> bytes:
+        """Open a confined file and verify its path identity before reading bytes."""
+
+        resolved = self.resolve_input(relative_path)
+        try:
+            with open(resolved, "rb") as handle:
+                post_open = self._resolve(relative_path)
+                post_stat = os.stat(post_open, follow_symlinks=False)
+                handle_stat = os.fstat(handle.fileno())
+                if not stat.S_ISREG(post_stat.st_mode) or _file_identity(
+                    post_stat
+                ) != _file_identity(handle_stat):
+                    raise ValueError("private input changed during open")
+                return handle.read()
+        except ValueError:
+            raise
+        except OSError:
+            raise ValueError("private input could not be read") from None
+
+    def read_text(self, relative_path: PurePosixPath, *, encoding: str = "utf-8") -> str:
+        """Read text through the same capability-owned byte handle."""
+
+        data = self.read_bytes(relative_path)
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            raise ValueError("private input is not valid text") from None
 
     def resolve_output(self, relative_path: PurePosixPath) -> Path:
         """Resolve an output and re-check every extant parent for link swaps."""
@@ -159,15 +196,16 @@ class ConsentRegistry:
     def load(
         cls, location: ValidatedPrivateLocation, relative_path: PurePosixPath
     ) -> ConsentRegistry:
-        path = location.resolve_input(relative_path)
         try:
-            payload = json.loads(
-                path.read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys
-            )
-        except UnicodeDecodeError as error:
-            raise ValueError("consent registry must be valid UTF-8") from error
-        except json.JSONDecodeError as error:
-            raise ValueError("consent registry must be valid JSON") from error
+            text = location.read_text(relative_path)
+        except ValueError:
+            raise ValueError("consent registry could not be read") from None
+        try:
+            payload = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+        except UnicodeDecodeError:
+            raise ValueError("consent registry must be valid UTF-8") from None
+        except json.JSONDecodeError:
+            raise ValueError("consent registry must be valid JSON") from None
         if not isinstance(payload, dict):
             raise ValueError("consent registry must be a JSON object")
         if set(payload) != {"schema_version", "records"}:

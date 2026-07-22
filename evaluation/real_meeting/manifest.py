@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -16,8 +16,7 @@ from pydantic import BaseModel, ValidationError
 from evaluation.normalization import normalize_punctuation
 from evaluation.real_meeting.hashing import (
     DatasetClosure,
-    build_dataset_hash,
-    build_test_hash,
+    canonical_json_bytes,
     sha256_bytes,
 )
 from evaluation.real_meeting.privacy import ConsentRegistry, ValidatedPrivateLocation
@@ -37,6 +36,7 @@ _MANIFEST_PATHS = {
     "speakers": PurePosixPath("manifests/speakers.jsonl"),
     "segments": PurePosixPath("manifests/segments.jsonl"),
 }
+_MANIFEST_RELATIVE_PATHS = tuple(_MANIFEST_PATHS.values())
 _Model = TypeVar("_Model", bound=BaseModel)
 
 
@@ -70,8 +70,8 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]
 def _preflight_json(text: str, *, require_object: bool = True) -> object:
     try:
         value = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
-    except json.JSONDecodeError as error:
-        raise ValueError("private manifest contains malformed JSON") from error
+    except json.JSONDecodeError:
+        raise ValueError("private manifest contains malformed JSON") from None
     if require_object and not isinstance(value, dict):
         raise ValueError("private manifest record must be a JSON object")
     return value
@@ -80,26 +80,24 @@ def _preflight_json(text: str, *, require_object: bool = True) -> object:
 def _load_json_model(
     location: ValidatedPrivateLocation, path: PurePosixPath, model: type[_Model], label: str
 ) -> _Model:
-    source = location.resolve_input(path)
     try:
-        text = source.read_text(encoding="utf-8")
-    except UnicodeDecodeError as error:
-        raise ValueError(f"{label} must be valid UTF-8") from error
+        text = location.read_text(path)
+    except ValueError:
+        raise ValueError(f"{label} could not be read") from None
     _preflight_json(text)
     try:
         return model.model_validate_json(text, strict=True)
-    except ValidationError as error:
-        raise ValueError(f"{label} does not match its strict schema") from error
+    except ValidationError:
+        raise ValueError(f"{label} does not match its strict schema") from None
 
 
 def _load_jsonl_models(
     location: ValidatedPrivateLocation, path: PurePosixPath, model: type[_Model], label: str
 ) -> tuple[_Model, ...]:
-    source = location.resolve_input(path)
     try:
-        text = source.read_text(encoding="utf-8")
-    except UnicodeDecodeError as error:
-        raise ValueError(f"{label} must be valid UTF-8") from error
+        text = location.read_text(path)
+    except ValueError:
+        raise ValueError(f"{label} could not be read") from None
     if not text:
         raise ValueError(f"{label} must contain at least one JSONL record")
     lines = text[:-1].split("\n") if text.endswith("\n") else text.split("\n")
@@ -110,8 +108,8 @@ def _load_jsonl_models(
         _preflight_json(line)
         try:
             records.append(model.model_validate_json(line, strict=True))
-        except ValidationError as error:
-            raise ValueError(f"{label} contains a record outside its strict schema") from error
+        except ValidationError:
+            raise ValueError(f"{label} contains a record outside its strict schema") from None
     return tuple(records)
 
 
@@ -224,6 +222,8 @@ def validate_bundle(
                 )
             )
 
+    issues.extend(_same_meeting_excerpt_overlap_issues(bundle.excerpts))
+
     for speaker in bundle.speakers:
         if speaker.meeting_id not in meetings:
             issues.append(
@@ -244,6 +244,7 @@ def validate_bundle(
                     "Meeting participant count does not match speaker records.",
                 )
             )
+
         if (
             meeting.participant_speaker_ids is not None
             and set(meeting.participant_speaker_ids) != actual_ids
@@ -255,6 +256,8 @@ def validate_bundle(
                     "Meeting participant membership does not match speaker records.",
                 )
             )
+
+    issues.extend(_canonical_audio_reuse_issues(bundle.meetings))
 
     for segment in bundle.segments:
         excerpt = excerpts.get(segment.excerpt_id)
@@ -311,9 +314,9 @@ def validate_bundle(
         issues.extend(_validate_overlap_fields(segment))
 
     issues.extend(_same_speaker_overlap_issues(bundle.segments))
+    issues.extend(_overlap_group_issues(bundle.segments))
     issues.extend(_leakage_issues(bundle, speakers_by_meeting))
     issues.extend(_quota_issues(bundle, meetings))
-    issues.extend(_target_deviation_issues(bundle))
 
     consent_issues: list[ValidationIssue] = []
     for speaker in bundle.speakers:
@@ -328,40 +331,72 @@ def validate_bundle(
     if not verify_files:
         return tuple(issues)
 
-    resolved_audio: list[tuple[MeetingRecord, PurePosixPath, Path]] = []
+    required_files: list[tuple[str, str | None, PurePosixPath]] = [
+        ("manifest", None, path) for path in _MANIFEST_RELATIVE_PATHS
+    ]
+    required_files.extend(
+        ("audio", meeting.meeting_id, PurePosixPath(meeting.canonical_audio_path))
+        for meeting in bundle.meetings
+    )
+    required_files.extend(
+        ("annotation", excerpt.excerpt_id, PurePosixPath(excerpt.annotation_path))
+        for excerpt in bundle.excerpts
+    )
+    resolved_files: list[tuple[str, str | None, PurePosixPath]] = []
     boundary_violation = False
-    for meeting in bundle.meetings:
+    for kind, record_id, relative_path in required_files:
         try:
-            relative_path = PurePosixPath(meeting.canonical_audio_path)
-            path = bundle.location.resolve_input(relative_path)
+            bundle.location.resolve_input(relative_path)
         except FileNotFoundError:
+            code = f"{kind}_file_missing"
+            if kind == "manifest":
+                code = "manifest_file_missing"
             issues.append(
                 _issue(
-                    "audio_file_missing",
-                    meeting.meeting_id,
-                    "Canonical audio file is missing.",
+                    code,
+                    record_id,
+                    "A required private bundle file is missing.",
                 )
             )
             continue
         except (TypeError, ValueError):
             boundary_violation = True
+            code = f"unsafe_{kind}_path"
             issues.append(
                 _issue(
-                    "unsafe_audio_path",
-                    meeting.meeting_id,
-                    "Canonical audio path violates private-root confinement.",
+                    code,
+                    record_id,
+                    "A required private bundle path violates confinement.",
                 )
             )
             continue
-        resolved_audio.append((meeting, relative_path, path))
+        resolved_files.append((kind, record_id, relative_path))
 
     if boundary_violation:
         return tuple(issues)
 
-    verified_audio_paths: set[PurePosixPath] = set()
-    for meeting, relative_path, path in resolved_audio:
-        data = path.read_bytes()
-        verified_audio_paths.add(relative_path)
+    file_bytes: dict[PurePosixPath, bytes] = {}
+    for _kind, record_id, relative_path in resolved_files:
+        if relative_path in file_bytes:
+            continue
+        try:
+            data = bundle.location.read_bytes(relative_path)
+        except ValueError:
+            issues.append(
+                _issue(
+                    "private_file_read_failed",
+                    record_id,
+                    "A required private bundle file could not be read safely.",
+                )
+            )
+            continue
+        file_bytes[relative_path] = data
+
+    for meeting in bundle.meetings:
+        relative_path = PurePosixPath(meeting.canonical_audio_path)
+        data = file_bytes.get(relative_path)
+        if data is None:
+            continue
         if len(data) != meeting.audio_bytes:
             issues.append(
                 _issue(
@@ -379,16 +414,25 @@ def validate_bundle(
                 )
             )
 
-    if len(verified_audio_paths) != len(
-        {meeting.canonical_audio_path for meeting in bundle.meetings}
-    ):
-        return tuple(issues)
+    for excerpt in bundle.excerpts:
+        relative_path = PurePosixPath(excerpt.annotation_path)
+        data = file_bytes.get(relative_path)
+        if data is None:
+            continue
+        if sha256_bytes(data) != excerpt.annotation_sha256:
+            issues.append(
+                _issue(
+                    "annotation_checksum_mismatch",
+                    excerpt.excerpt_id,
+                    "Annotation checksum does not match exact EAF bytes.",
+                )
+            )
 
     if bundle.dataset.dataset_hash is not None or bundle.dataset.test_hash is not None:
-        dataset_closure = _dataset_closure(bundle, verified_audio_paths)
+        dataset_closure = _dataset_closure(bundle)
         test_closure = _test_closure(bundle)
-        if bundle.dataset.dataset_hash != build_dataset_hash(
-            bundle.dataset, dataset_closure, bundle.location.root
+        if bundle.dataset.dataset_hash != _hash_closure(
+            bundle.dataset, dataset_closure, file_bytes, "dataset"
         ):
             issues.append(
                 _issue(
@@ -397,8 +441,8 @@ def validate_bundle(
                     "Embedded dataset hash does not match the validated closure.",
                 )
             )
-        if bundle.dataset.test_hash != build_test_hash(
-            bundle.dataset, test_closure, bundle.location.root
+        if bundle.dataset.test_hash != _hash_closure(
+            bundle.dataset, test_closure, file_bytes, "frozen_test"
         ):
             issues.append(
                 _issue(
@@ -430,6 +474,140 @@ def _validate_overlap_fields(segment: SegmentRecord) -> list[ValidationIssue]:
             )
         ]
     return []
+
+
+def _same_meeting_excerpt_overlap_issues(
+    excerpts: Sequence[ExcerptRecord],
+) -> list[ValidationIssue]:
+    grouped: dict[str, list[ExcerptRecord]] = defaultdict(list)
+    for excerpt in excerpts:
+        grouped[excerpt.meeting_id].append(excerpt)
+    issues: list[ValidationIssue] = []
+    for records in grouped.values():
+        ordered = sorted(records, key=lambda item: (item.start_ms, item.end_ms, item.excerpt_id))
+        previous: ExcerptRecord | None = None
+        for excerpt in ordered:
+            if previous is not None and excerpt.start_ms < previous.end_ms:
+                issues.append(
+                    _issue(
+                        "same_meeting_excerpt_overlap",
+                        excerpt.excerpt_id,
+                        "Excerpts from one meeting overlap in time.",
+                    )
+                )
+            if previous is None or excerpt.end_ms > previous.end_ms:
+                previous = excerpt
+    return issues
+
+
+def _canonical_audio_reuse_issues(
+    meetings: Sequence[MeetingRecord],
+) -> list[ValidationIssue]:
+    path_owners: dict[str, str] = {}
+    checksum_owners: dict[str, str] = {}
+    issues: list[ValidationIssue] = []
+    for meeting in meetings:
+        path_owner = path_owners.setdefault(meeting.canonical_audio_path, meeting.meeting_id)
+        if path_owner != meeting.meeting_id:
+            issues.append(
+                _issue(
+                    "canonical_audio_path_reused",
+                    meeting.meeting_id,
+                    "Canonical audio path is reused by another meeting.",
+                )
+            )
+        checksum_owner = checksum_owners.setdefault(
+            meeting.canonical_audio_sha256, meeting.meeting_id
+        )
+        if checksum_owner != meeting.meeting_id:
+            issues.append(
+                _issue(
+                    "canonical_audio_checksum_reused",
+                    meeting.meeting_id,
+                    "Canonical audio checksum is reused by another meeting.",
+                )
+            )
+    return issues
+
+
+def _overlap_group_issues(segments: Sequence[SegmentRecord]) -> list[ValidationIssue]:
+    overlap_segments = [segment for segment in segments if segment.overlap_role != "none"]
+    grouped: dict[str, list[SegmentRecord]] = defaultdict(list)
+    for segment in overlap_segments:
+        if segment.overlap_group_id is not None:
+            grouped[segment.overlap_group_id].append(segment)
+    issues: list[ValidationIssue] = []
+    for _group_id, members in grouped.items():
+        if not members:
+            continue
+        ranks = sorted(member.overlap_rank for member in members)
+        if 0 not in ranks:
+            issues.append(
+                _issue("overlap_group_rank_zero", None, "Overlap group has no rank-zero primary.")
+            )
+        if len(set(ranks)) != len(ranks) or ranks != list(range(len(ranks))):
+            issues.append(
+                _issue(
+                    "overlap_group_ranks",
+                    None,
+                    "Overlap group ranks are not contiguous and unique.",
+                )
+            )
+        ordered = sorted(
+            members,
+            key=lambda member: (
+                member.start_ms,
+                -(member.end_ms - member.start_ms),
+                member.speaker_id,
+            ),
+        )
+        if [member.overlap_rank for member in ordered] != list(range(len(ordered))):
+            issues.append(
+                _issue(
+                    "overlap_group_order", None, "Overlap group rank order is not deterministic."
+                )
+            )
+        if sum(member.overlap_role == "primary" for member in members) != 1:
+            issues.append(
+                _issue(
+                    "overlap_group_primary", None, "Overlap group must have exactly one primary."
+                )
+            )
+        if max(member.start_ms for member in members) >= min(member.end_ms for member in members):
+            issues.append(
+                _issue(
+                    "overlap_group_region", None, "Overlap group has no common overlapping region."
+                )
+            )
+
+    # Any cross-speaker overlapping region needs one shared deterministic group.
+    for index, first in enumerate(segments):
+        for second in segments[index + 1 :]:
+            if first.meeting_id != second.meeting_id or first.excerpt_id != second.excerpt_id:
+                continue
+            if first.speaker_id == second.speaker_id:
+                continue
+            if (
+                first.start_ms < second.end_ms
+                and second.start_ms < first.end_ms
+            ):
+                if first.overlap_role == "none" or second.overlap_role == "none":
+                    issues.append(
+                        _issue(
+                            "overlap_group_missing",
+                            None,
+                            "Overlapping speakers are missing shared group metadata.",
+                        )
+                    )
+                elif first.overlap_group_id != second.overlap_group_id:
+                    issues.append(
+                        _issue(
+                            "overlap_group_inconsistent",
+                            None,
+                            "Overlapping segments do not share one group identifier.",
+                        )
+                    )
+    return issues
 
 
 def _same_speaker_overlap_issues(segments: Sequence[SegmentRecord]) -> list[ValidationIssue]:
@@ -530,16 +708,17 @@ def _quota_issues(
             _issue("quota_unique_subjects", None, "Dataset must contain at least 18 subjects.")
         )
 
-    double_intervals: dict[str, list[tuple[int, int]]] = defaultdict(list)
     unscorable_test: dict[str, list[tuple[int, int]]] = defaultdict(list)
     excerpt_map = {excerpt.excerpt_id: excerpt for excerpt in bundle.excerpts}
+    double_duration = sum(
+        excerpt.end_ms - excerpt.start_ms
+        for excerpt in bundle.excerpts
+        if excerpt.annotation_state in {"double_annotated", "adjudicated"}
+    )
     for segment in bundle.segments:
-        if segment.review_state in {"double_annotated", "adjudicated"}:
-            double_intervals[segment.excerpt_id].append((segment.start_ms, segment.end_ms))
         excerpt = excerpt_map.get(segment.excerpt_id)
         if excerpt is not None and excerpt.split == "frozen_test" and not segment.scorable:
             unscorable_test[segment.excerpt_id].append((segment.start_ms, segment.end_ms))
-    double_duration = sum(_union_duration(values) for values in double_intervals.values())
     if double_duration < 90 * 60_000:
         issues.append(
             _issue(
@@ -606,45 +785,20 @@ def _quota_issues(
     return issues
 
 
-def _target_deviation_issues(bundle: RealMeetingBundle) -> list[ValidationIssue]:
-    issues: list[ValidationIssue] = []
-    for dimension in ("domain", "accent"):
-        values = {
-            label.split(":", 1)[1]
-            for excerpt in bundle.excerpts
-            for label in excerpt.slice_labels
-            if label.startswith(f"{dimension}:")
-        }
-        if len(values) < 3:
-            issues.append(
-                _issue(
-                    f"target_deviation_{dimension}",
-                    None,
-                    f"{dimension.capitalize()} coverage is below the reporting target.",
-                )
-            )
-    if len({meeting.primary_capture for meeting in bundle.meetings}) < 3:
-        issues.append(
-            _issue(
-                "target_deviation_capture",
-                None,
-                "Capture coverage is below the reporting target.",
-            )
-        )
-    return issues
-
-
 def _canonical_records(records: Iterable[BaseModel]) -> tuple[object, ...]:
     return tuple(record.model_dump(mode="json") for record in records)
 
 
-def _dataset_closure(
-    bundle: RealMeetingBundle, relative_paths: Iterable[PurePosixPath]
-) -> DatasetClosure:
+def _dataset_closure(bundle: RealMeetingBundle) -> DatasetClosure:
     records = _canonical_records(
         (*bundle.meetings, *bundle.excerpts, *bundle.speakers, *bundle.segments)
     )
-    return DatasetClosure(tuple(sorted(set(relative_paths))), records)
+    paths = {
+        *_MANIFEST_RELATIVE_PATHS,
+        *(PurePosixPath(meeting.canonical_audio_path) for meeting in bundle.meetings),
+        *(PurePosixPath(excerpt.annotation_path) for excerpt in bundle.excerpts),
+    }
+    return DatasetClosure(tuple(sorted(paths)), records)
 
 
 def _test_closure(bundle: RealMeetingBundle) -> DatasetClosure:
@@ -654,6 +808,43 @@ def _test_closure(bundle: RealMeetingBundle) -> DatasetClosure:
     meetings = tuple(meeting for meeting in bundle.meetings if meeting.meeting_id in meeting_ids)
     speakers = tuple(speaker for speaker in bundle.speakers if speaker.meeting_id in meeting_ids)
     segments = tuple(segment for segment in bundle.segments if segment.excerpt_id in excerpt_ids)
-    paths = tuple(sorted({PurePosixPath(meeting.canonical_audio_path) for meeting in meetings}))
+    paths = tuple(
+        sorted(
+            {
+                *_MANIFEST_RELATIVE_PATHS,
+                *(PurePosixPath(meeting.canonical_audio_path) for meeting in meetings),
+                *(PurePosixPath(excerpt.annotation_path) for excerpt in test_excerpts),
+            }
+        )
+    )
     records = _canonical_records((*test_excerpts, *meetings, *speakers, *segments))
     return DatasetClosure(paths, records)
+
+
+def _hash_closure(
+    descriptor: DatasetRecord,
+    closure: DatasetClosure,
+    file_bytes: dict[PurePosixPath, bytes],
+    kind: str,
+) -> str:
+    inventory = [
+        {"path": path.as_posix(), "sha256": sha256_bytes(file_bytes[path])}
+        for path in sorted(closure.relative_paths, key=lambda item: item.as_posix())
+        if path in file_bytes
+    ]
+    if len(inventory) != len(closure.relative_paths):
+        return "sha256:" + "0" * 64
+    descriptor_data = descriptor.model_dump(mode="json")
+    descriptor_data.pop("dataset_hash")
+    descriptor_data.pop("test_hash")
+    inventory_hash = sha256_bytes(canonical_json_bytes(inventory))
+    return sha256_bytes(
+        canonical_json_bytes(
+            {
+                "kind": kind,
+                "descriptor": descriptor_data,
+                "records": closure.canonical_records,
+                "file_inventory": inventory_hash,
+            }
+        )
+    )

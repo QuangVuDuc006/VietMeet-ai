@@ -71,6 +71,9 @@ class ExcerptRecord(StrictRecord):
     split: Literal["dev", "frozen_test"]
     frozen: bool
     audio_sha256: Sha256
+    annotation_state: Literal["draft", "double_annotated", "adjudicated"]
+    annotation_path: Annotated[str, Field(min_length=1)]
+    annotation_sha256: Sha256
     slice_labels: tuple[str, ...] = ()
 
     @model_validator(mode="after")
