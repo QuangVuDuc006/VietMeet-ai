@@ -7,17 +7,20 @@ import json
 import os
 import re
 import stat
+import threading
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from evaluation.real_meeting.privacy import ValidatedPrivateLocation
 from evaluation.real_meeting.schema import RunRecord
 
-_MEETING_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+_MEETING_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
@@ -41,8 +44,20 @@ class RunFailure:
     message: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.code:
-            raise ValueError("run failure code must be non-empty")
+        if type(self.code) is not str:
+            raise TypeError("run failure code must be a string")
+        if not _CODE_PATTERN.fullmatch(self.code):
+            raise ValueError("run failure code is unsafe or out of bounds")
+        if self.meeting_id is not None:
+            if type(self.meeting_id) is not str:
+                raise TypeError("run failure meeting_id must be a string")
+            if not _MEETING_ID_PATTERN.fullmatch(self.meeting_id):
+                raise ValueError("run failure meeting_id is unsafe or out of bounds")
+        if self.message is not None:
+            if type(self.message) is not str:
+                raise TypeError("run failure message must be a string")
+            if len(self.message) > 1024:
+                raise ValueError("run failure message is out of bounds")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +67,7 @@ class ArtifactRecord:
     relative_path: PurePosixPath
     sha256: str
     size_bytes: int
+    scope: Literal["private", "public"] = "private"
 
     def __post_init__(self) -> None:
         if not isinstance(self.relative_path, PurePosixPath):
@@ -62,6 +78,17 @@ class ArtifactRecord:
             raise TypeError("artifact size_bytes must be an integer")
         if self.size_bytes < 0:
             raise ValueError("artifact size_bytes must be non-negative")
+        if type(self.scope) is not str or self.scope not in {"private", "public"}:
+            raise ValueError("artifact scope must be private or public")
+
+
+@dataclass(frozen=True, slots=True)
+class _PreviousGeneration:
+    target_relative_path: PurePosixPath
+    backup_relative_path: PurePosixPath
+    backup_path: Path
+    identity: tuple[object, object]
+    data: bytes
 
 
 @dataclass(slots=True)
@@ -74,6 +101,7 @@ class RunJournal:
     _state: RunState
     _checkpoint_keys: set[str]
     _finalized: bool = False
+    _lock: object = field(default_factory=threading.RLock, repr=False)
 
     @classmethod
     def create(
@@ -108,6 +136,10 @@ class RunJournal:
         )
 
     def checkpoint(self, meeting_id: str, payload: Mapping[str, object]) -> None:
+        with self._lock:
+            self._checkpoint(meeting_id, payload)
+
+    def _checkpoint(self, meeting_id: str, payload: Mapping[str, object]) -> None:
         """Persist exactly one atomic checkpoint for a meeting."""
 
         if self._state is not RunState.RUNNING:
@@ -132,6 +164,10 @@ class RunJournal:
         self._checkpoint_keys.add(checkpoint_key)
 
     def transition(self, state: RunState, *, failures: Sequence[RunFailure]) -> None:
+        with self._lock:
+            self._transition(state, failures=failures)
+
+    def _transition(self, state: RunState, *, failures: Sequence[RunFailure]) -> None:
         """Commit the journal's one immutable terminal transition."""
 
         if not isinstance(state, RunState):
@@ -176,6 +212,10 @@ class RunJournal:
         self._state = state
 
     def finalize(self, artifacts: Sequence[ArtifactRecord]) -> None:
+        with self._lock:
+            self._finalize(artifacts)
+
+    def _finalize(self, artifacts: Sequence[ArtifactRecord]) -> None:
         """Verify artifacts, persist their inventory, then write ``_COMPLETE`` last."""
 
         if self._state not in {RunState.COMPLETED, RunState.COMPLETED_WITH_FAILURES}:
@@ -184,6 +224,8 @@ class RunJournal:
             raise ValueError("run journal is already finalized")
         if any(not isinstance(artifact, ArtifactRecord) for artifact in artifacts):
             raise TypeError("artifacts must contain ArtifactRecord values")
+        if any(artifact.scope != "private" for artifact in artifacts):
+            raise ValueError("finalize accepts private artifact scope only")
 
         ordered = sorted(artifacts, key=lambda artifact: artifact.relative_path.as_posix())
         seen: set[str] = set()
@@ -257,6 +299,8 @@ def _atomic_write(
     handle = None
     temporary_identity: tuple[object, object] | None = None
     replaced = False
+    previous: _PreviousGeneration | None = None
+    backup_cleaned = False
     try:
         handle = open(temporary, "xb")  # noqa: SIM115 - spans capability revalidation
         try:
@@ -275,17 +319,30 @@ def _atomic_write(
         if _safe_identity(source) != temporary_identity:
             raise ValueError("private temporary output changed before replace")
         target = location.resolve_output(relative_path)
+        previous = _backup_existing_target(location, relative_path, target)
         os.replace(source, target)
         replaced = True
         target_identity = _safe_identity(target)
         try:
             target_data = location.read_bytes(relative_path)
         except (FileNotFoundError, ValueError):
-            _unlink_if_identity(target, target_identity)
+            if previous is not None:
+                backup_cleaned = _restore_previous_generation(
+                    location, target, previous, target_identity
+                )
+            else:
+                _unlink_if_identity(target, target_identity)
             raise ValueError("private atomic write verification failed") from None
         if target_identity != temporary_identity or target_data != data:
-            _unlink_if_identity(target, target_identity)
+            if previous is not None:
+                if _restore_previous_generation(location, target, previous, target_identity):
+                    backup_cleaned = True
+            else:
+                _unlink_if_identity(target, target_identity)
             raise ValueError("private atomic write verification failed")
+        if previous is not None:
+            _unlink_if_identity(previous.backup_path, previous.identity)
+            backup_cleaned = True
         if sync_directory:
             _fsync_directory(target.parent)
     except ValueError:
@@ -312,6 +369,80 @@ def _atomic_write(
                 root_identity,
                 parent_identity,
             )
+        if previous is not None and not backup_cleaned:
+            _unlink_if_identity(previous.backup_path, previous.identity)
+
+
+def _backup_existing_target(
+    location: ValidatedPrivateLocation,
+    relative_path: PurePosixPath,
+    target: Path,
+) -> _PreviousGeneration | None:
+    try:
+        metadata = os.stat(target, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError("private target identity is unavailable") from None
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("private target is not a regular file")
+    identity = _file_identity(metadata)
+    try:
+        data = location.read_bytes(relative_path)
+    except (FileNotFoundError, ValueError):
+        raise ValueError("private target could not be backed up") from None
+    if _safe_identity(target) != identity:
+        raise ValueError("private target changed during backup")
+
+    backup_relative_path = relative_path.with_name(f".{relative_path.name}.{uuid.uuid4().hex}.bak")
+    backup_path = location.resolve_output(backup_relative_path)
+    try:
+        with open(backup_path, "xb") as handle:  # noqa: SIM115 - explicit backup fsync
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError:
+        raise ValueError("private target backup failed") from None
+    backup_identity = _safe_regular_identity(backup_path)
+    if backup_identity is None:
+        raise ValueError("private target backup identity is unavailable")
+    try:
+        if location.read_bytes(backup_relative_path) != data:
+            raise ValueError("private target backup verification failed")
+    except (FileNotFoundError, ValueError):
+        _unlink_if_identity(backup_path, backup_identity)
+        raise ValueError("private target backup verification failed") from None
+    return _PreviousGeneration(
+        target_relative_path=relative_path,
+        backup_relative_path=backup_relative_path,
+        backup_path=backup_path,
+        identity=backup_identity,
+        data=data,
+    )
+
+
+def _restore_previous_generation(
+    location: ValidatedPrivateLocation,
+    target: Path,
+    previous: _PreviousGeneration,
+    current_identity: tuple[object, object] | None,
+) -> bool:
+    if current_identity is None or _safe_regular_identity(target) != current_identity:
+        return False
+    if _safe_regular_identity(previous.backup_path) != previous.identity:
+        return False
+    try:
+        if location.read_bytes(previous.backup_relative_path) != previous.data:
+            return False
+        target_path = location.resolve_output(previous.target_relative_path)
+        if target_path != target:
+            return False
+        os.replace(previous.backup_path, target_path)
+        if _safe_regular_identity(target_path) != previous.identity:
+            return False
+        return location.read_bytes(previous.target_relative_path) == previous.data
+    except (FileNotFoundError, OSError, ValueError):
+        return False
 
 
 def _verify_opened_temporary(
@@ -390,6 +521,16 @@ def _safe_identity(path: Path) -> tuple[object, object] | None:
         return _file_identity(os.stat(path, follow_symlinks=False))
     except OSError:
         return None
+
+
+def _safe_regular_identity(path: Path) -> tuple[object, object] | None:
+    try:
+        metadata = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(metadata.st_mode):
+        return None
+    return _file_identity(metadata)
 
 
 def _unlink_if_identity(path: Path, identity: tuple[object, object]) -> None:

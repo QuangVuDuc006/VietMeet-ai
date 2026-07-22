@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -324,6 +325,35 @@ def test_transition_persists_failures_before_committing_terminal_record(tmp_path
     assert persisted.completed_at is not None
 
 
+def test_failed_overwrite_restores_previous_run_record_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    real_replace = os.replace
+    substituted = False
+
+    def substitute_terminal_record(source: object, destination: object) -> None:
+        nonlocal substituted
+        if Path(destination).name == "run.json" and not substituted:
+            source_path = Path(source)
+            source_path.unlink()
+            source_path.write_bytes(b"attacker-terminal-record")
+            substituted = True
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", substitute_terminal_record)
+
+    with pytest.raises(ValueError, match="atomic write verification failed"):
+        journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    restored = RunRecord.model_validate_json((run_directory / "run.json").read_bytes())
+    assert substituted
+    assert restored.status == "running"
+    assert not (run_directory / "_COMPLETE").exists()
+    assert list(run_directory.rglob("*.bak")) == []
+
+
 def test_interrupted_transition_preserves_running_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -455,6 +485,21 @@ def test_finalize_rejects_duplicate_artifacts(tmp_path: Path) -> None:
         journal.finalize((artifact, artifact))
 
 
+def test_finalize_rejects_public_artifact_scope(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+    artifact = _artifact(journal.location, PurePosixPath("outputs/public.json"), b"{}\n")
+    public_artifact = ArtifactRecord(
+        relative_path=artifact.relative_path,
+        sha256=artifact.sha256,
+        size_bytes=artifact.size_bytes,
+        scope="public",
+    )
+    journal.transition(RunState.COMPLETED, failures=())
+
+    with pytest.raises(ValueError, match="private artifact scope"):
+        journal.finalize((public_artifact,))
+
+
 @pytest.mark.parametrize("size_bytes", [True, 3.0, "3", -1])
 def test_artifact_record_strictly_rejects_non_integer_or_negative_sizes(
     size_bytes: object,
@@ -465,6 +510,64 @@ def test_artifact_record_strictly_rejects_non_integer_or_negative_sizes(
             sha256=f"sha256:{'1' * 64}",
             size_bytes=size_bytes,  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RunFailure(code="safe_code"),
+        RunFailure(code="safe_code", meeting_id="synthetic_meeting_001", message="private detail"),
+    ],
+)
+def test_run_failure_records_are_json_safe(failure: RunFailure) -> None:
+    encoded = json.dumps(
+        {"code": failure.code, "meeting_id": failure.meeting_id, "message": failure.message}
+    )
+
+    assert isinstance(encoded, str)
+
+
+@pytest.mark.parametrize(
+    ("code", "meeting_id", "message"),
+    [
+        ("SAFE_CODE", None, None),
+        ("bad code", None, None),
+        ("x" * 65, None, None),
+        ("safe_code", "../escape", None),
+    ],
+)
+def test_run_failure_rejects_unsafe_values(
+    code: str, meeting_id: str | None, message: str | None
+) -> None:
+    with pytest.raises(ValueError):
+        RunFailure(code=code, meeting_id=meeting_id, message=message)
+
+
+@pytest.mark.parametrize(
+    ("code", "meeting_id", "message"),
+    [(b"safe_code", None, None), ("safe_code", 4, None), ("safe_code", None, b"detail")],
+)
+def test_run_failure_rejects_non_string_fields(
+    code: object, meeting_id: object, message: object
+) -> None:
+    with pytest.raises(TypeError):
+        RunFailure(code=code, meeting_id=meeting_id, message=message)  # type: ignore[arg-type]
+
+
+def test_overlapping_checkpoints_serialize_duplicate_detection(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+
+    def checkpoint() -> str:
+        try:
+            journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
+        except ValueError as error:
+            return str(error)
+        return "success"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(lambda _: checkpoint(), range(2)))
+
+    assert sorted(outcomes) == ["duplicate checkpoint for meeting", "success"]
 
 
 def test_interrupted_complete_marker_leaves_finalized_manifest_but_no_complete(
