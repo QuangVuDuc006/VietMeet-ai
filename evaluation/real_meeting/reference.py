@@ -66,15 +66,6 @@ def _require_globally_unique_segment_ids(segments: Sequence[SegmentRecord]) -> N
         previously_seen.add(segment.segment_id)
 
 
-def _is_scorable_speech(segment: SegmentRecord) -> bool:
-    return bool(
-        segment.scorable
-        and segment.uncertainty != "unscorable"
-        and segment.non_speech_event is None
-        and segment.verbatim_text.strip().casefold() != "[unk]"
-    )
-
-
 def assign_overlap_roles(segments: Sequence[SegmentRecord]) -> tuple[SegmentRecord, ...]:
     """Assign one primary per cross-speaker overlap using the frozen rank tuple."""
 
@@ -91,9 +82,9 @@ def assign_overlap_roles(segments: Sequence[SegmentRecord]) -> tuple[SegmentReco
                 if first.speaker_id == second.speaker_id and _overlaps(first, second):
                     raise ValueError("ELAN annotations contain a same-speaker overlap")
 
-        candidates = [segment for segment in records if _is_scorable_speech(segment)]
+        candidates = [segment for segment in records if segment.is_scorable_speech]
         for segment in records:
-            if not _is_scorable_speech(segment):
+            if not segment.is_scorable_speech:
                 updated[segment.segment_id] = segment.model_copy(
                     update={
                         "overlap_role": "none",

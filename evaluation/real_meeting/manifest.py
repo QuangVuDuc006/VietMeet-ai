@@ -456,6 +456,20 @@ def validate_bundle(
 
 
 def _validate_overlap_fields(segment: SegmentRecord) -> list[ValidationIssue]:
+    if not segment.is_scorable_speech:
+        if (
+            segment.overlap_role != "none"
+            or segment.overlap_group_id is not None
+            or segment.overlap_rank is not None
+        ):
+            return [
+                _issue(
+                    "invalid_overlap_metadata",
+                    segment.segment_id,
+                    "A non-scorable interval has speech overlap metadata.",
+                )
+            ]
+        return []
     if segment.overlap_role == "primary" and segment.overlap_rank != 0:
         return [
             _issue(
@@ -576,7 +590,8 @@ def _canonical_audio_reuse_issues(
 
 
 def _overlap_group_issues(segments: Sequence[SegmentRecord]) -> list[ValidationIssue]:
-    overlap_segments = [segment for segment in segments if segment.overlap_role != "none"]
+    eligible_segments = [segment for segment in segments if segment.is_scorable_speech]
+    overlap_segments = [segment for segment in eligible_segments if segment.overlap_role != "none"]
     grouped: dict[str, list[SegmentRecord]] = defaultdict(list)
     for segment in overlap_segments:
         if segment.overlap_group_id is not None:
@@ -636,8 +651,8 @@ def _overlap_group_issues(segments: Sequence[SegmentRecord]) -> list[ValidationI
             )
 
     # Any cross-speaker overlapping region needs one shared deterministic group.
-    for index, first in enumerate(segments):
-        for second in segments[index + 1 :]:
+    for index, first in enumerate(eligible_segments):
+        for second in eligible_segments[index + 1 :]:
             if first.meeting_id != second.meeting_id or first.excerpt_id != second.excerpt_id:
                 continue
             if first.speaker_id == second.speaker_id:

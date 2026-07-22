@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from evaluation.real_meeting.elan import import_eaf
 from evaluation.real_meeting.hashing import DatasetClosure, build_dataset_hash, build_test_hash
 from evaluation.real_meeting.manifest import (
     RealMeetingBundle,
@@ -16,6 +17,7 @@ from evaluation.real_meeting.manifest import (
     validate_bundle,
 )
 from evaluation.real_meeting.privacy import ConsentRegistry, validate_private_root
+from evaluation.real_meeting.reference import assemble_meeting_reference
 from evaluation.real_meeting.schema import (
     DatasetRecord,
     ExcerptRecord,
@@ -538,6 +540,65 @@ def test_overlap_groups_have_one_primary_and_deterministic_contiguous_ranks(
     )
 
     assert expected_code in _codes(changed, registry, verify_files=False)
+
+
+def test_imported_unscorable_and_event_overlaps_do_not_require_speech_groups(
+    tmp_path: Path,
+) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    excerpt_index = 12
+    excerpt = bundle.excerpts[excerpt_index]
+    speaker_ids = bundle.meetings[excerpt_index].participant_speaker_ids
+    assert speaker_ids is not None
+    eaf = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ANNOTATION_DOCUMENT><HEADER MEDIA_FILE="" TIME_UNITS="milliseconds" />'
+        '<TIME_ORDER><TIME_SLOT TIME_SLOT_ID="t1" TIME_VALUE="0" />'
+        '<TIME_SLOT TIME_SLOT_ID="t2" TIME_VALUE="500" />'
+        '<TIME_SLOT TIME_SLOT_ID="t3" TIME_VALUE="100" />'
+        '<TIME_SLOT TIME_SLOT_ID="t4" TIME_VALUE="300" />'
+        '<TIME_SLOT TIME_SLOT_ID="t5" TIME_VALUE="150" />'
+        '<TIME_SLOT TIME_SLOT_ID="t6" TIME_VALUE="250" /></TIME_ORDER>'
+        f'<TIER TIER_ID="{speaker_ids[0]}"><ANNOTATION><ALIGNABLE_ANNOTATION '
+        'ANNOTATION_ID="a1" TIME_SLOT_REF1="t1" TIME_SLOT_REF2="t2">'
+        "<ANNOTATION_VALUE>[UNK]</ANNOTATION_VALUE></ALIGNABLE_ANNOTATION></ANNOTATION></TIER>"
+        f'<TIER TIER_ID="{speaker_ids[1]}"><ANNOTATION><ALIGNABLE_ANNOTATION '
+        'ANNOTATION_ID="a2" TIME_SLOT_REF1="t1" TIME_SLOT_REF2="t2">'
+        "<ANNOTATION_VALUE>[noise]</ANNOTATION_VALUE></ALIGNABLE_ANNOTATION></ANNOTATION></TIER>"
+        f'<TIER TIER_ID="{speaker_ids[2]}"><ANNOTATION><ALIGNABLE_ANNOTATION '
+        'ANNOTATION_ID="a3" TIME_SLOT_REF1="t3" TIME_SLOT_REF2="t4">'
+        "<ANNOTATION_VALUE>keep primary</ANNOTATION_VALUE>"
+        "</ALIGNABLE_ANNOTATION></ANNOTATION></TIER>"
+        f'<TIER TIER_ID="{speaker_ids[3]}"><ANNOTATION><ALIGNABLE_ANNOTATION '
+        'ANNOTATION_ID="a4" TIME_SLOT_REF1="t5" TIME_SLOT_REF2="t6">'
+        "<ANNOTATION_VALUE>drop secondary</ANNOTATION_VALUE>"
+        "</ALIGNABLE_ANNOTATION></ANNOTATION></TIER></ANNOTATION_DOCUMENT>"
+    ).encode()
+    annotation_path = PurePosixPath(excerpt.annotation_path)
+    (bundle.location.root / annotation_path).write_bytes(eaf)
+    excerpt = excerpt.model_copy(update={"annotation_sha256": _digest(eaf)})
+    meeting_speakers = tuple(
+        speaker for speaker in bundle.speakers if speaker.meeting_id == excerpt.meeting_id
+    )
+
+    imported = import_eaf(bundle.location, annotation_path, excerpt, meeting_speakers)
+    changed = replace(
+        bundle,
+        excerpts=(*bundle.excerpts[:excerpt_index], excerpt, *bundle.excerpts[excerpt_index + 1 :]),
+        segments=(
+            *bundle.segments[:excerpt_index],
+            *imported,
+            *bundle.segments[excerpt_index + 1 :],
+        ),
+    )
+    codes = _codes(changed, registry, verify_files=False)
+    reference = assemble_meeting_reference(imported)
+
+    assert "overlap_group_missing" not in codes
+    assert "overlap_group_inconsistent" not in codes
+    assert reference.verbatim_text == "keep primary"
+    primary = next(segment for segment in imported if segment.verbatim_text == "keep primary")
+    assert primary.overlap_role == "primary"
 
 
 @pytest.mark.parametrize(("role", "rank"), [("primary", 1), ("secondary", 0)])

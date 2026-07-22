@@ -115,6 +115,17 @@ class SegmentRecord(StrictRecord):
             raise ValueError("segment end_ms must be greater than start_ms")
         return self
 
+    @property
+    def is_scorable_speech(self) -> bool:
+        """Return whether this interval participates in overlap ranking and scoring."""
+
+        return bool(
+            self.scorable
+            and self.uncertainty != "unscorable"
+            and self.non_speech_event is None
+            and self.verbatim_text.strip().casefold() != "[unk]"
+        )
+
 
 class BenchmarkConfig(StrictRecord):
     schema_version: str
