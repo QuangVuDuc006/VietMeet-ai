@@ -9,7 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from evaluation.real_meeting.privacy import ConsentRegistry, validate_private_root
+from evaluation.real_meeting.privacy import (
+    ConsentRegistry,
+    ValidatedPrivateLocation,
+    validate_private_root,
+)
 
 
 def _location(tmp_path: Path):
@@ -39,6 +43,19 @@ def test_private_root_rejects_repository_ancestry_in_both_directions(
 
     with pytest.raises(ValueError, match="separate"):
         validate_private_root(private, repository)
+
+
+def test_validated_private_location_requires_opaque_factory_capability(tmp_path: Path) -> None:
+    repository = tmp_path / "repository"
+    private = tmp_path / "private"
+    repository.mkdir()
+    private.mkdir()
+
+    with pytest.raises(TypeError, match="validated capability"):
+        ValidatedPrivateLocation(private, repository)
+
+    location = validate_private_root(private, repository)
+    assert isinstance(location, ValidatedPrivateLocation)
 
 
 @pytest.mark.parametrize(
@@ -173,7 +190,7 @@ def test_output_parent_is_revalidated_after_parent_replacement(tmp_path: Path) -
     except OSError as error:
         pytest.skip(f"host cannot create a directory link: {error}")
 
-    with pytest.raises(ValueError, match="link or reparse"):
+    with pytest.raises(ValueError, match="link or reparse|changed"):
         location.resolve_output(PurePosixPath("reports/result.json"))
     assert not (outside / "result.json").exists()
 
@@ -189,8 +206,61 @@ def test_private_root_is_revalidated_after_root_replacement(tmp_path: Path) -> N
     except OSError as error:
         pytest.skip(f"host cannot create a directory link: {error}")
 
-    with pytest.raises(ValueError, match="link or reparse"):
+    with pytest.raises(ValueError, match="link or reparse|changed"):
         location.resolve_output(PurePosixPath("result.json"))
+
+
+def test_private_root_rejects_regular_directory_replacement(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    original_root = location.root
+    original_root.rename(tmp_path / "renamed_private")
+    original_root.mkdir()
+
+    with pytest.raises(ValueError, match="root changed"):
+        location.resolve_output(PurePosixPath("result.json"))
+
+
+def test_output_parent_rejects_regular_directory_replacement(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    parent = location.root / "reports"
+    parent.mkdir()
+    location.resolve_output(PurePosixPath("reports/result.json"))
+    parent.rename(location.root / "reports_old")
+    parent.mkdir()
+
+    with pytest.raises(ValueError, match="directory changed"):
+        location.resolve_output(PurePosixPath("reports/result.json"))
+
+
+def test_read_rejects_regular_private_root_replacement(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    (location.root / "safe.txt").write_text("synthetic", encoding="utf-8")
+    location.read_bytes(PurePosixPath("safe.txt"))
+    original_root = location.root
+    original_root.rename(tmp_path / "renamed_private")
+    original_root.mkdir()
+
+    with pytest.raises(ValueError, match="root changed"):
+        location.read_bytes(PurePosixPath("safe.txt"))
+
+
+def test_link_metadata_errors_are_safe_and_unchained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    canary = "PRIVATE_LSTAT_CANARY"
+
+    def fail_lstat(self: Path) -> object:
+        raise OSError(canary)
+
+    monkeypatch.setattr(Path, "lstat", fail_lstat)
+
+    with pytest.raises(ValueError) as caught:
+        import evaluation.real_meeting.privacy as privacy
+
+        privacy._is_link_or_reparse(tmp_path / "anything")
+
+    assert canary not in str(caught.value)
+    assert caught.value.__cause__ is None
 
 
 def _write_registry(
@@ -377,6 +447,25 @@ def test_consent_parse_errors_do_not_chain_private_payload_exceptions(tmp_path: 
         ConsentRegistry.load(location, PurePosixPath("consent.json"))
 
     assert "PRIVATE_CANARY" not in str(caught.value)
+    assert caught.value.__cause__ is None
+
+
+def test_malformed_signed_at_does_not_chain_private_datetime_payload(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    (location.root / "consent.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "consent_registry_v1",
+                "records": [_consent_record(signed_at="PRIVATE_SIGNED_AT_CANARY")],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError) as caught:
+        ConsentRegistry.load(location, PurePosixPath("consent.json"))
+
+    assert "PRIVATE_SIGNED_AT_CANARY" not in str(caught.value)
     assert caught.value.__cause__ is None
 
 

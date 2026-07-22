@@ -27,6 +27,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
     | {f"COM{index}" for index in range(1, 10)}
     | {f"LPT{index}" for index in range(1, 10)}
 )
+_CAPABILITY_TOKEN = object()
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -43,6 +44,8 @@ def _is_link_or_reparse(path: Path) -> bool:
         metadata = path.lstat()
     except FileNotFoundError:
         return False
+    except OSError:
+        raise ValueError("private path metadata is unavailable") from None
     if stat.S_ISLNK(metadata.st_mode):
         return True
     attributes = getattr(metadata, "st_file_attributes", 0)
@@ -60,6 +63,13 @@ def _assert_no_links(path: Path) -> None:
 
 def _file_identity(metadata: object) -> tuple[object, object]:
     return (getattr(metadata, "st_dev", None), getattr(metadata, "st_ino", None))
+
+
+def _path_identity(path: Path) -> tuple[object, object]:
+    try:
+        return _file_identity(os.stat(path, follow_symlinks=False))
+    except OSError:
+        raise ValueError("private path identity is unavailable") from None
 
 
 def _validate_relative_path(relative_path: PurePosixPath) -> None:
@@ -81,15 +91,61 @@ def _validate_relative_path(relative_path: PurePosixPath) -> None:
         raise ValueError("private path must be a confined relative POSIX path")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ValidatedPrivateLocation:
     """Capability proving a private root is separate from the repository."""
 
     root: Path
     repository_root: Path
+    _root_identity: tuple[object, object]
+    _directory_anchors: dict[tuple[str, ...], tuple[object, object]]
+
+    def __init__(
+        self,
+        root: Path,
+        repository_root: Path,
+        *,
+        _token: object | None = None,
+        _root_identity: tuple[object, object] | None = None,
+    ) -> None:
+        if _token is not _CAPABILITY_TOKEN:
+            raise TypeError("validated capability required")
+        object.__setattr__(self, "root", root)
+        object.__setattr__(self, "repository_root", repository_root)
+        object.__setattr__(self, "_root_identity", _root_identity or _path_identity(root))
+        object.__setattr__(self, "_directory_anchors", {})
+
+    def _assert_anchors(self, relative_path: PurePosixPath) -> None:
+        if _path_identity(self.root) != self._root_identity:
+            raise ValueError("private root changed after validation")
+        current = self.root
+        prefix: list[str] = []
+        for part in relative_path.parts[:-1]:
+            prefix.append(part)
+            current = current / part
+            try:
+                exists = current.exists()
+            except OSError:
+                raise ValueError("private directory identity is unavailable") from None
+            if not exists:
+                continue
+            try:
+                is_directory = current.is_dir()
+            except OSError:
+                raise ValueError("private directory identity is unavailable") from None
+            if not is_directory:
+                continue
+            identity = _path_identity(current)
+            key = tuple(prefix)
+            previous = self._directory_anchors.get(key)
+            if previous is None:
+                self._directory_anchors[key] = identity
+            elif previous != identity:
+                raise ValueError("private directory changed after validation")
 
     def _resolve(self, relative_path: PurePosixPath) -> Path:
         _validate_relative_path(relative_path)
+        self._assert_anchors(relative_path)
         candidate = self.root.joinpath(*relative_path.parts)
         _assert_no_links(candidate)
         resolved = candidate.resolve(strict=False)
@@ -165,7 +221,12 @@ def validate_private_root(private_root: Path, repository_root: Path) -> Validate
         or repository.is_relative_to(private)
     ):
         raise ValueError("private data and repository must use separate directory trees")
-    return ValidatedPrivateLocation(root=private, repository_root=repository)
+    return ValidatedPrivateLocation(
+        root=private,
+        repository_root=repository,
+        _token=_CAPABILITY_TOKEN,
+        _root_identity=_path_identity(private),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,8 +358,8 @@ def _parse_datetime(value: object, field: str, *, required: bool) -> datetime | 
         raise ValueError(f"consent {field} must be an ISO datetime")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as error:
-        raise ValueError(f"consent {field} must be an ISO datetime") from error
+    except ValueError:
+        raise ValueError(f"consent {field} must be an ISO datetime") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"consent {field} must be timezone-aware")
     return parsed
