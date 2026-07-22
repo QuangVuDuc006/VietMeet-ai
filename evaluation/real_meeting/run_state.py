@@ -1,0 +1,269 @@
+"""Durable, capability-confined state for real-meeting benchmark runs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import PurePosixPath
+
+from evaluation.real_meeting.privacy import ValidatedPrivateLocation
+from evaluation.real_meeting.schema import RunRecord
+
+_MEETING_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+class RunState(StrEnum):
+    """Persisted run states accepted by :class:`RunRecord`."""
+
+    RUNNING = "running"
+    COMPLETED = "completed"
+    COMPLETED_WITH_FAILURES = "completed_with_failures"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+@dataclass(frozen=True, slots=True)
+class RunFailure:
+    """A structured, privacy-safe run failure."""
+
+    code: str
+    meeting_id: str | None = None
+    message: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.code:
+            raise ValueError("run failure code must be non-empty")
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactRecord:
+    """Expected identity of one private run artifact."""
+
+    relative_path: PurePosixPath
+    sha256: str
+    size_bytes: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.relative_path, PurePosixPath):
+            raise TypeError("artifact paths must use PurePosixPath")
+        if not _SHA256_PATTERN.fullmatch(self.sha256):
+            raise ValueError("artifact sha256 must be a prefixed lowercase SHA-256")
+        if isinstance(self.size_bytes, bool) or self.size_bytes < 0:
+            raise ValueError("artifact size_bytes must be non-negative")
+
+
+@dataclass(slots=True)
+class RunJournal:
+    """Own atomic checkpoints and finalization for a single private run."""
+
+    location: ValidatedPrivateLocation
+    run_path: PurePosixPath
+    _record: RunRecord
+    _state: RunState
+    _checkpoint_keys: set[str]
+    _finalized: bool = False
+
+    @classmethod
+    def create(
+        cls,
+        location: ValidatedPrivateLocation,
+        run_path: PurePosixPath,
+        record: RunRecord,
+    ) -> RunJournal:
+        """Create a new run and persist its initial record before checkpoints."""
+
+        if not isinstance(location, ValidatedPrivateLocation):
+            raise TypeError("validated private location required")
+        if not isinstance(run_path, PurePosixPath):
+            raise TypeError("run paths must use PurePosixPath")
+        if record.status != RunState.RUNNING.value:
+            raise ValueError("a run journal requires a running initial record")
+
+        run_record_path = run_path / "run.json"
+        existing_record = location.resolve_output(run_record_path)
+        if existing_record.exists():
+            raise FileExistsError("run journal already exists")
+
+        location.create_output_directory(run_path)
+        _atomic_write(location, run_record_path, _json_bytes(record.model_dump(mode="json")))
+        location.create_output_directory(run_path / "checkpoints")
+        return cls(
+            location=location,
+            run_path=run_path,
+            _record=record,
+            _state=RunState.RUNNING,
+            _checkpoint_keys=set(),
+        )
+
+    def checkpoint(self, meeting_id: str, payload: Mapping[str, object]) -> None:
+        """Persist exactly one atomic checkpoint for a meeting."""
+
+        if self._state is not RunState.RUNNING:
+            raise ValueError("checkpoints require a running journal")
+        if not isinstance(meeting_id, str) or not _MEETING_ID_PATTERN.fullmatch(meeting_id):
+            raise ValueError("meeting_id must be a safe non-empty identifier")
+        if not isinstance(payload, Mapping):
+            raise TypeError("checkpoint payload must be a mapping")
+
+        checkpoint_key = os.path.normcase(meeting_id)
+        relative_path = self.run_path / "checkpoints" / f"{meeting_id}.json"
+        target = self.location.resolve_output(relative_path)
+        if checkpoint_key in self._checkpoint_keys or target.exists():
+            raise ValueError("duplicate checkpoint for meeting")
+
+        document = {"meeting_id": meeting_id, "payload": dict(payload)}
+        try:
+            serialized = _json_bytes(document)
+        except (TypeError, ValueError):
+            raise ValueError("checkpoint payload must be valid JSON") from None
+        _atomic_write(self.location, relative_path, serialized)
+        self._checkpoint_keys.add(checkpoint_key)
+
+    def transition(self, state: RunState, *, failures: Sequence[RunFailure]) -> None:
+        """Commit the journal's one immutable terminal transition."""
+
+        if not isinstance(state, RunState):
+            raise TypeError("state must be a RunState")
+        if state is RunState.RUNNING:
+            raise ValueError("transition destination must be terminal")
+        if self._state is not RunState.RUNNING:
+            raise ValueError(f"cannot transition a {self._state.value} run")
+        if any(not isinstance(failure, RunFailure) for failure in failures):
+            raise TypeError("failures must contain RunFailure records")
+
+        failure_records = [
+            {
+                "code": failure.code,
+                "meeting_id": failure.meeting_id,
+                "message": failure.message,
+            }
+            for failure in failures
+        ]
+        completed_at = datetime.now(UTC)
+        record_payload = self._record.model_dump(mode="json")
+        record_payload.update(
+            {
+                "status": state.value,
+                "started_at": self._record.started_at or completed_at,
+                "completed_at": completed_at,
+            }
+        )
+        terminal_record = RunRecord.model_validate(record_payload)
+
+        _atomic_write(
+            self.location,
+            self.run_path / "failures.json",
+            _json_bytes(failure_records),
+        )
+        _atomic_write(
+            self.location,
+            self.run_path / "run.json",
+            _json_bytes(terminal_record.model_dump(mode="json")),
+        )
+        self._record = terminal_record
+        self._state = state
+
+    def finalize(self, artifacts: Sequence[ArtifactRecord]) -> None:
+        """Verify artifacts, persist their inventory, then write ``_COMPLETE`` last."""
+
+        if self._state not in {RunState.COMPLETED, RunState.COMPLETED_WITH_FAILURES}:
+            raise ValueError("finalization requires a successful terminal run state")
+        if self._finalized:
+            raise ValueError("run journal is already finalized")
+        if any(not isinstance(artifact, ArtifactRecord) for artifact in artifacts):
+            raise TypeError("artifacts must contain ArtifactRecord values")
+
+        ordered = sorted(artifacts, key=lambda artifact: artifact.relative_path.as_posix())
+        seen: set[str] = set()
+        inventory: list[dict[str, object]] = []
+        for artifact in ordered:
+            key = os.path.normcase(artifact.relative_path.as_posix())
+            if key in seen:
+                raise ValueError("duplicate artifact path")
+            seen.add(key)
+            try:
+                data = self.location.read_bytes(artifact.relative_path)
+            except (FileNotFoundError, ValueError):
+                raise ValueError("artifact could not be verified") from None
+            digest = f"sha256:{hashlib.sha256(data).hexdigest()}"
+            if len(data) != artifact.size_bytes or digest != artifact.sha256:
+                raise ValueError("artifact integrity mismatch")
+            inventory.append(
+                {
+                    "relative_path": artifact.relative_path.as_posix(),
+                    "sha256": artifact.sha256,
+                    "size_bytes": artifact.size_bytes,
+                }
+            )
+
+        _atomic_write(
+            self.location,
+            self.run_path / "artifacts.json",
+            _json_bytes({"artifacts": inventory}),
+        )
+        _atomic_write(
+            self.location,
+            self.run_path / "_COMPLETE",
+            b"",
+            sync_directory=False,
+        )
+        self._finalized = True
+
+
+def _json_bytes(payload: object) -> bytes:
+    return (
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode("utf-8")
+
+
+def _atomic_write(
+    location: ValidatedPrivateLocation,
+    relative_path: PurePosixPath,
+    data: bytes,
+    *,
+    sync_directory: bool = True,
+) -> None:
+    temporary_path = relative_path.with_name(f".{relative_path.name}.{uuid.uuid4().hex}.tmp")
+    temporary = location.resolve_output(temporary_path)
+    try:
+        with open(temporary, "xb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        target = location.resolve_output(relative_path)
+        os.replace(temporary, target)
+        if sync_directory:
+            _fsync_directory(target.parent)
+    except ValueError:
+        raise
+    except OSError:
+        raise ValueError("private atomic write failed") from None
+
+
+def _fsync_directory(directory: os.PathLike[str]) -> None:
+    try:
+        descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)

@@ -1,0 +1,391 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+
+import pytest
+
+from evaluation.real_meeting.privacy import validate_private_root
+from evaluation.real_meeting.run_state import (
+    ArtifactRecord,
+    RunFailure,
+    RunJournal,
+    RunState,
+)
+from evaluation.real_meeting.schema import RunRecord
+
+
+def _location(tmp_path: Path):
+    repository = tmp_path / "repository"
+    private = tmp_path / "private"
+    repository.mkdir()
+    private.mkdir()
+    return validate_private_root(private, repository)
+
+
+def _record(*, status: str = "running") -> RunRecord:
+    started_at = datetime(2026, 7, 22, 1, 2, 3, tzinfo=UTC)
+    return RunRecord(
+        run_id="synthetic_run_001",
+        experiment_id="synthetic_experiment_001",
+        dataset_hash=f"sha256:{'1' * 64}",
+        test_hash=f"sha256:{'2' * 64}",
+        config_hash=f"sha256:{'3' * 64}",
+        model_hash=f"sha256:{'4' * 64}",
+        status=status,
+        started_at=started_at,
+        completed_at=started_at if status != "running" else None,
+    )
+
+
+def _create_journal(tmp_path: Path) -> RunJournal:
+    return RunJournal.create(
+        _location(tmp_path), PurePosixPath("runs/synthetic_run_001"), _record()
+    )
+
+
+def _read_json(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _artifact(location, relative_path: PurePosixPath, data: bytes) -> ArtifactRecord:
+    location.create_output_directory(relative_path.parent)
+    target = location.resolve_output(relative_path)
+    target.write_bytes(data)
+    return ArtifactRecord(
+        relative_path=relative_path,
+        sha256=f"sha256:{hashlib.sha256(data).hexdigest()}",
+        size_bytes=len(data),
+    )
+
+
+def test_run_state_values_are_compatible_with_strict_run_record() -> None:
+    record = _record(status=RunState.RUNNING)
+
+    assert record.status == "running"
+    assert RunState.COMPLETED_WITH_FAILURES.value == "completed_with_failures"
+
+
+def test_create_writes_initial_running_record_before_any_checkpoint(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+
+    persisted = _read_json(run_directory / "run.json")
+
+    assert persisted["status"] == "running"
+    assert persisted["run_id"] == "synthetic_run_001"
+    assert list((run_directory / "checkpoints").iterdir()) == []
+    assert not (run_directory / "_COMPLETE").exists()
+
+
+def test_create_requires_a_running_record_and_a_new_run_path(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    run_path = PurePosixPath("runs/synthetic_run_001")
+
+    with pytest.raises(ValueError, match="running"):
+        RunJournal.create(location, run_path, _record(status="failed"))
+
+    RunJournal.create(location, run_path, _record())
+    with pytest.raises(FileExistsError, match="already exists"):
+        RunJournal.create(location, run_path, _record())
+
+
+def test_checkpoint_is_atomic_and_duplicate_meeting_is_rejected(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+
+    journal.checkpoint("synthetic_meeting_001", {"outcome": "success", "segments": 2})
+
+    checkpoint = (
+        journal.location.root
+        / "runs"
+        / "synthetic_run_001"
+        / "checkpoints"
+        / "synthetic_meeting_001.json"
+    )
+    assert _read_json(checkpoint) == {
+        "meeting_id": "synthetic_meeting_001",
+        "payload": {"outcome": "success", "segments": 2},
+    }
+    with pytest.raises(ValueError, match="duplicate checkpoint"):
+        journal.checkpoint("synthetic_meeting_001", {"outcome": "failed"})
+
+
+def test_checkpoint_rejects_unsafe_ids_and_non_json_payloads(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+
+    with pytest.raises(ValueError, match="meeting_id"):
+        journal.checkpoint("../private", {"outcome": "success"})
+    with pytest.raises(ValueError, match="JSON"):
+        journal.checkpoint("synthetic_meeting_001", {"invalid": object()})
+
+
+def test_interrupted_checkpoint_leaves_no_partial_target_or_completion_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    real_replace = os.replace
+
+    def interrupt(source: object, destination: object) -> None:
+        if Path(destination).name == "synthetic_meeting_001.json":
+            raise OSError("synthetic interruption")
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt)
+
+    with pytest.raises(ValueError, match="atomic write failed"):
+        journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert not (run_directory / "checkpoints" / "synthetic_meeting_001.json").exists()
+    assert not (run_directory / "_COMPLETE").exists()
+    assert _read_json(run_directory / "run.json")["status"] == "running"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path case aliases only")
+def test_checkpoint_ids_cannot_bypass_duplicates_with_windows_case_alias(
+    tmp_path: Path,
+) -> None:
+    journal = _create_journal(tmp_path)
+    journal.checkpoint("Synthetic_Meeting_001", {"outcome": "success"})
+
+    with pytest.raises(ValueError, match="duplicate checkpoint"):
+        journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
+
+
+def test_transition_is_single_use_and_rejects_running_as_a_destination(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+
+    with pytest.raises(ValueError, match="terminal"):
+        journal.transition(RunState.RUNNING, failures=())
+
+    journal.transition(RunState.COMPLETED, failures=())
+    with pytest.raises(ValueError, match="cannot transition"):
+        journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
+
+
+def test_transition_persists_failures_before_committing_terminal_record(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+    failure = RunFailure(code="decoder_failed", meeting_id="synthetic_meeting_002")
+
+    journal.transition(RunState.COMPLETED_WITH_FAILURES, failures=(failure,))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert _read_json(run_directory / "failures.json") == [
+        {"code": "decoder_failed", "meeting_id": "synthetic_meeting_002", "message": None}
+    ]
+    persisted = RunRecord.model_validate_json((run_directory / "run.json").read_bytes())
+    assert persisted.status == "completed_with_failures"
+    assert persisted.completed_at is not None
+
+
+def test_interrupted_transition_preserves_running_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    real_replace = os.replace
+
+    def interrupt(source: object, destination: object) -> None:
+        if Path(destination).name == "run.json":
+            raise OSError("synthetic interruption")
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt)
+
+    with pytest.raises(ValueError, match="atomic write failed"):
+        journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert _read_json(run_directory / "run.json")["status"] == "running"
+    assert not (run_directory / "_COMPLETE").exists()
+
+
+@pytest.mark.parametrize(
+    "state", [RunState.RUNNING, RunState.PARTIAL, RunState.FAILED, RunState.CANCELLED]
+)
+def test_finalize_refuses_non_success_states_without_writing_manifest(
+    tmp_path: Path, state: RunState
+) -> None:
+    journal = _create_journal(tmp_path)
+    artifact = _artifact(journal.location, PurePosixPath("outputs/summary.json"), b"{}\n")
+    if state is not RunState.RUNNING:
+        journal.transition(state, failures=(RunFailure(code="synthetic_failure"),))
+
+    with pytest.raises(ValueError, match="successful terminal"):
+        journal.finalize((artifact,))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert not (run_directory / "artifacts.json").exists()
+    assert not (run_directory / "_COMPLETE").exists()
+
+
+@pytest.mark.parametrize(
+    ("state", "failures"),
+    [
+        (RunState.COMPLETED, ()),
+        (
+            RunState.COMPLETED_WITH_FAILURES,
+            (RunFailure(code="meeting_failed", meeting_id="synthetic_meeting_002"),),
+        ),
+    ],
+)
+def test_finalize_accepts_success_states_and_writes_complete_last(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: RunState,
+    failures: tuple[RunFailure, ...],
+) -> None:
+    journal = _create_journal(tmp_path)
+    artifact = _artifact(journal.location, PurePosixPath("outputs/summary.json"), b"{}\n")
+    journal.transition(state, failures=failures)
+    destinations: list[str] = []
+    real_replace = os.replace
+
+    def observe(source: object, destination: object) -> None:
+        destinations.append(Path(destination).name)
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", observe)
+
+    journal.finalize((artifact,))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert _read_json(run_directory / "artifacts.json") == {
+        "artifacts": [
+            {
+                "relative_path": "outputs/summary.json",
+                "sha256": artifact.sha256,
+                "size_bytes": 3,
+            }
+        ]
+    }
+    assert (run_directory / "_COMPLETE").read_bytes() == b""
+    assert destinations[-1] == "_COMPLETE"
+
+
+def test_finalize_detects_artifact_corruption_before_writing_manifest(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+    artifact = _artifact(journal.location, PurePosixPath("outputs/summary.json"), b"{}\n")
+    journal.transition(RunState.COMPLETED, failures=())
+    (journal.location.root / "outputs" / "summary.json").write_bytes(b"corrupted\n")
+
+    with pytest.raises(ValueError, match="artifact.*mismatch"):
+        journal.finalize((artifact,))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert not (run_directory / "artifacts.json").exists()
+    assert not (run_directory / "_COMPLETE").exists()
+
+
+def test_finalize_rejects_duplicate_artifacts(tmp_path: Path) -> None:
+    journal = _create_journal(tmp_path)
+    artifact = _artifact(journal.location, PurePosixPath("outputs/summary.json"), b"{}\n")
+    journal.transition(RunState.COMPLETED, failures=())
+
+    with pytest.raises(ValueError, match="duplicate artifact"):
+        journal.finalize((artifact, artifact))
+
+
+def test_interrupted_complete_marker_leaves_finalized_manifest_but_no_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    artifact = _artifact(journal.location, PurePosixPath("outputs/summary.json"), b"{}\n")
+    journal.transition(RunState.COMPLETED, failures=())
+    real_replace = os.replace
+
+    def interrupt(source: object, destination: object) -> None:
+        if Path(destination).name == "_COMPLETE":
+            raise OSError("synthetic interruption")
+        real_replace(source, destination)
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt)
+
+    with pytest.raises(ValueError, match="atomic write failed"):
+        journal.finalize((artifact,))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert (run_directory / "artifacts.json").is_file()
+    assert not (run_directory / "_COMPLETE").exists()
+
+
+def test_checkpoint_revalidates_parent_immediately_before_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    checkpoint_path = PurePosixPath("runs/synthetic_run_001/checkpoints/synthetic_meeting_001.json")
+    real_resolve_output = type(journal.location).resolve_output
+    target_calls = 0
+
+    def replace_parent(location, relative_path: PurePosixPath):
+        nonlocal target_calls
+        if relative_path == checkpoint_path:
+            target_calls += 1
+            if target_calls == 2:
+                parent = location.root / "runs" / "synthetic_run_001" / "checkpoints"
+                parent.rename(parent.with_name("checkpoints_old"))
+                parent.mkdir()
+        return real_resolve_output(location, relative_path)
+
+    monkeypatch.setattr(type(journal.location), "resolve_output", replace_parent)
+
+    with pytest.raises(ValueError, match="directory changed"):
+        journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
+
+    assert not (journal.location.root / checkpoint_path).exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path case aliases only")
+def test_checkpoint_parent_replacement_cannot_hide_behind_windows_case_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    checkpoint_path = PurePosixPath("runs/synthetic_run_001/checkpoints/synthetic_meeting_001.json")
+    aliased_path = PurePosixPath("Runs/Synthetic_Run_001/Checkpoints/synthetic_meeting_001.json")
+    real_resolve_output = type(journal.location).resolve_output
+    target_calls = 0
+
+    def replace_parent(location, relative_path: PurePosixPath):
+        nonlocal target_calls
+        if relative_path == checkpoint_path:
+            target_calls += 1
+            if target_calls == 2:
+                parent = location.root / "runs" / "synthetic_run_001" / "checkpoints"
+                parent.rename(parent.with_name("checkpoints_old"))
+                parent.mkdir()
+                return real_resolve_output(location, aliased_path)
+        return real_resolve_output(location, relative_path)
+
+    monkeypatch.setattr(type(journal.location), "resolve_output", replace_parent)
+
+    with pytest.raises(ValueError, match="directory changed"):
+        journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
+
+    assert not (journal.location.root / checkpoint_path).exists()
+
+
+def test_checkpoint_revalidates_root_immediately_before_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    checkpoint_path = PurePosixPath("runs/synthetic_run_001/checkpoints/synthetic_meeting_001.json")
+    real_resolve_output = type(journal.location).resolve_output
+    target_calls = 0
+
+    def replace_root(location, relative_path: PurePosixPath):
+        nonlocal target_calls
+        if relative_path == checkpoint_path:
+            target_calls += 1
+            if target_calls == 2:
+                location.root.rename(tmp_path / "private_old")
+                location.root.mkdir()
+        return real_resolve_output(location, relative_path)
+
+    monkeypatch.setattr(type(journal.location), "resolve_output", replace_root)
+
+    with pytest.raises(ValueError, match="root changed"):
+        journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
+
+    assert not (journal.location.root / checkpoint_path).exists()
