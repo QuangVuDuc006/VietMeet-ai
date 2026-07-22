@@ -587,10 +587,7 @@ def _overlap_group_issues(segments: Sequence[SegmentRecord]) -> list[ValidationI
                 continue
             if first.speaker_id == second.speaker_id:
                 continue
-            if (
-                first.start_ms < second.end_ms
-                and second.start_ms < first.end_ms
-            ):
+            if first.start_ms < second.end_ms and second.start_ms < first.end_ms:
                 if first.overlap_role == "none" or second.overlap_role == "none":
                     issues.append(
                         _issue(
