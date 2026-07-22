@@ -232,6 +232,42 @@ def test_output_parent_rejects_regular_directory_replacement(tmp_path: Path) -> 
         location.resolve_output(PurePosixPath("reports/result.json"))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows path case aliases only")
+def test_output_parent_anchor_cannot_be_bypassed_with_windows_case_alias(
+    tmp_path: Path,
+) -> None:
+    location = _location(tmp_path)
+    parent = location.root / "reports"
+    parent.mkdir()
+    location.resolve_output(PurePosixPath("reports/result.json"))
+    parent.rename(location.root / "reports_old")
+    parent.mkdir()
+
+    with pytest.raises(ValueError, match="directory changed"):
+        location.resolve_output(PurePosixPath("Reports/result.json"))
+
+
+def test_missing_output_parent_cannot_appear_unanchored_before_write(tmp_path: Path) -> None:
+    location = _location(tmp_path)
+    target = location.resolve_output(PurePosixPath("reports/result.json"))
+    target.parent.mkdir()
+
+    with pytest.raises(ValueError, match="appeared outside capability"):
+        location.resolve_output(PurePosixPath("reports/result.json"))
+
+
+def test_capability_can_create_and_anchor_a_legitimate_new_output_directory(
+    tmp_path: Path,
+) -> None:
+    location = _location(tmp_path)
+    expected = location.resolve_output(PurePosixPath("reports/result.json"))
+
+    created = location.create_output_directory(PurePosixPath("reports"))
+
+    assert created == location.root / "reports"
+    assert location.resolve_output(PurePosixPath("reports/result.json")) == expected
+
+
 def test_read_rejects_regular_private_root_replacement(tmp_path: Path) -> None:
     location = _location(tmp_path)
     (location.root / "safe.txt").write_text("synthetic", encoding="utf-8")

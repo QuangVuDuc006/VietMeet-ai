@@ -99,6 +99,7 @@ class ValidatedPrivateLocation:
     repository_root: Path
     _root_identity: tuple[object, object]
     _directory_anchors: dict[tuple[str, ...], tuple[object, object]]
+    _pending_directories: set[tuple[str, ...]]
 
     def __init__(
         self,
@@ -114,6 +115,11 @@ class ValidatedPrivateLocation:
         object.__setattr__(self, "repository_root", repository_root)
         object.__setattr__(self, "_root_identity", _root_identity or _path_identity(root))
         object.__setattr__(self, "_directory_anchors", {})
+        object.__setattr__(self, "_pending_directories", set())
+
+    @staticmethod
+    def _directory_key(parts: list[str]) -> tuple[str, ...]:
+        return tuple(os.path.normcase(part) for part in parts)
 
     def _assert_anchors(self, relative_path: PurePosixPath) -> None:
         if _path_identity(self.root) != self._root_identity:
@@ -128,7 +134,11 @@ class ValidatedPrivateLocation:
             except OSError:
                 raise ValueError("private directory identity is unavailable") from None
             if not exists:
+                self._pending_directories.add(self._directory_key(prefix))
                 continue
+            key = self._directory_key(prefix)
+            if key in self._pending_directories:
+                raise ValueError("private directory appeared outside capability")
             try:
                 is_directory = current.is_dir()
             except OSError:
@@ -136,7 +146,6 @@ class ValidatedPrivateLocation:
             if not is_directory:
                 continue
             identity = _path_identity(current)
-            key = tuple(prefix)
             previous = self._directory_anchors.get(key)
             if previous is None:
                 self._directory_anchors[key] = identity
@@ -200,6 +209,40 @@ class ValidatedPrivateLocation:
         if resolved.exists() and (not resolved.is_file() or _is_link_or_reparse(resolved)):
             raise ValueError("private output is not a regular file")
         return resolved
+
+    def create_output_directory(self, relative_path: PurePosixPath) -> Path:
+        """Create and anchor a new output directory through this capability."""
+
+        _validate_relative_path(relative_path)
+        self._assert_anchors(PurePosixPath(*relative_path.parts, "__directory__"))
+        current = self.root
+        prefix: list[str] = []
+        for part in relative_path.parts:
+            prefix.append(part)
+            current = current / part
+            key = self._directory_key(prefix)
+            _assert_no_links(current)
+            try:
+                exists = current.exists()
+            except OSError:
+                raise ValueError("private directory identity is unavailable") from None
+            if exists:
+                if key in self._pending_directories:
+                    raise ValueError("private directory appeared outside capability")
+                if not current.is_dir():
+                    raise ValueError("private output directory is not a directory")
+            else:
+                try:
+                    current.mkdir()
+                except OSError:
+                    raise ValueError("private output directory could not be created") from None
+            identity = _path_identity(current)
+            previous = self._directory_anchors.get(key)
+            if previous is not None and previous != identity:
+                raise ValueError("private directory changed after validation")
+            self._directory_anchors[key] = identity
+            self._pending_directories.discard(key)
+        return current
 
 
 def validate_private_root(private_root: Path, repository_root: Path) -> ValidatedPrivateLocation:
