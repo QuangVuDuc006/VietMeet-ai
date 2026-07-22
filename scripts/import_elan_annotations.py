@@ -1,4 +1,4 @@
-"""Import one private ELAN excerpt into deterministic segment JSONL."""
+"""Import ELAN segments, upserting canonical output or replacing one generated excerpt file."""
 
 from __future__ import annotations
 
@@ -22,7 +22,11 @@ from evaluation.real_meeting.privacy import (  # noqa: E402
     validate_private_root,
 )
 from evaluation.real_meeting.run_state import _atomic_write  # noqa: E402
-from evaluation.real_meeting.schema import ExcerptRecord, SpeakerRecord  # noqa: E402
+from evaluation.real_meeting.schema import (  # noqa: E402
+    ExcerptRecord,
+    SegmentRecord,
+    SpeakerRecord,
+)
 
 _Record = TypeVar("_Record", bound=BaseModel)
 _CANONICAL_SEGMENT_OUTPUT = PurePosixPath("manifests/segments.jsonl")
@@ -74,11 +78,57 @@ def _jsonl_bytes(records: Sequence[BaseModel]) -> bytes:
     ).encode("utf-8")
 
 
+def _segment_order_key(segment: SegmentRecord) -> tuple[str, int, int, str, str, str]:
+    return (
+        segment.meeting_id,
+        segment.start_ms,
+        segment.end_ms,
+        segment.speaker_id,
+        segment.segment_id,
+        segment.excerpt_id,
+    )
+
+
+def _require_unique_segment_ids(records: Sequence[SegmentRecord]) -> None:
+    seen: set[str] = set()
+    for record in records:
+        if record.segment_id in seen:
+            raise ValueError("segment manifest identifiers must be globally unique")
+        seen.add(record.segment_id)
+
+
+def _load_existing_segments(
+    location: ValidatedPrivateLocation,
+) -> tuple[SegmentRecord, ...]:
+    try:
+        records = _load_jsonl(location, _CANONICAL_SEGMENT_OUTPUT, SegmentRecord)
+    except FileNotFoundError:
+        return ()
+    _require_unique_segment_ids(records)
+    return records
+
+
+def _upsert_excerpt_segments(
+    existing: Sequence[SegmentRecord],
+    replacement: Sequence[SegmentRecord],
+    excerpt_id: str,
+) -> tuple[SegmentRecord, ...]:
+    _require_unique_segment_ids(existing)
+    _require_unique_segment_ids(replacement)
+    combined = tuple(record for record in existing if record.excerpt_id != excerpt_id) + tuple(
+        replacement
+    )
+    _require_unique_segment_ids(combined)
+    return tuple(sorted(combined, key=_segment_order_key))
+
+
 def _validated_output_path(
     location: ValidatedPrivateLocation,
     output: PurePosixPath,
     eaf: PurePosixPath,
 ) -> PurePosixPath:
+    """Allow the canonical full manifest or a selected-excerpt-only generated artifact."""
+
     resolved_output = location.resolve_output(output)
     is_canonical = output == _CANONICAL_SEGMENT_OUTPUT
     is_generated = len(output.parts) > 1 and output.parts[0] == "generated"
@@ -117,19 +167,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         meeting_speakers = tuple(
             speaker for speaker in speakers if speaker.meeting_id == arguments.meeting_id
         )
-        segments = import_eaf(
+        existing_segments = (
+            _load_existing_segments(location) if output == _CANONICAL_SEGMENT_OUTPUT else ()
+        )
+        imported_segments = import_eaf(
             location,
             eaf_path,
             excerpt,
             meeting_speakers,
         )
+        output_segments = (
+            _upsert_excerpt_segments(existing_segments, imported_segments, excerpt.excerpt_id)
+            if output == _CANONICAL_SEGMENT_OUTPUT
+            else imported_segments
+        )
         if output.parent != PurePosixPath("."):
             location.create_output_directory(output.parent)
-        _atomic_write(location, output, _jsonl_bytes(segments))
+        _atomic_write(location, output, _jsonl_bytes(output_segments))
     except (FileNotFoundError, OSError, TypeError, ValidationError, ValueError):
         print("ELAN import failed.", file=sys.stderr)
         return 2
-    print(f"Imported {len(segments)} ELAN annotation segment(s).")
+    print(f"Imported {len(imported_segments)} ELAN annotation segment(s).")
     return 0
 
 

@@ -441,6 +441,62 @@ def test_cli_rejects_eaf_alias_inside_allowed_generated_boundary(tmp_path: Path)
     assert location.read_bytes(generated_eaf) == before
 
 
+def test_cli_canonical_manifest_upserts_excerpts_and_reimport_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    location, first_path, first_excerpt, speakers = _fixture(tmp_path)
+    second_path = PurePosixPath("annotations/synthetic-second.eaf")
+    second_data = _eaf(time_slots=(("ts1", 1_200_100), ("ts2", 1_200_700)))
+    (location.root / second_path).write_bytes(second_data)
+    second_excerpt = first_excerpt.model_copy(
+        update={
+            "excerpt_id": "excerpt_002",
+            "start_ms": 1_200_000,
+            "end_ms": 2_400_000,
+            "annotation_path": second_path.as_posix(),
+            "annotation_sha256": _digest(second_data),
+        }
+    )
+    _write_cli_inputs(location, first_excerpt, speakers)
+    excerpts_path = location.root / "manifests" / "excerpts.jsonl"
+    excerpts_path.write_text(
+        "".join(
+            json.dumps(record.model_dump(mode="json"), ensure_ascii=False) + "\n"
+            for record in (first_excerpt, second_excerpt)
+        ),
+        encoding="utf-8",
+    )
+    canonical_output = "manifests/segments.jsonl"
+
+    assert main(_cli_arguments(location, first_path, first_excerpt, canonical_output)) == 0
+    assert main(_cli_arguments(location, second_path, second_excerpt, canonical_output)) == 0
+    after_second = location.read_bytes(PurePosixPath(canonical_output))
+    records = [json.loads(line) for line in after_second.decode("utf-8").splitlines()]
+
+    assert [record["excerpt_id"] for record in records] == ["excerpt_001", "excerpt_002"]
+
+    assert main(_cli_arguments(location, first_path, first_excerpt, canonical_output)) == 0
+    assert location.read_bytes(PurePosixPath(canonical_output)) == after_second
+
+
+def test_cli_canonical_manifest_rejects_existing_duplicate_segment_ids(
+    tmp_path: Path,
+) -> None:
+    location, relative, excerpt, speakers = _fixture(tmp_path)
+    _write_cli_inputs(location, excerpt, speakers)
+    canonical = PurePosixPath("manifests/segments.jsonl")
+    arguments = _cli_arguments(location, relative, excerpt, canonical.as_posix())
+    assert main(arguments) == 0
+    record = location.read_bytes(canonical)
+    duplicate_manifest = record + record
+    (location.root / canonical).write_bytes(duplicate_manifest)
+
+    result = main(arguments)
+
+    assert result == 2
+    assert location.read_bytes(canonical) == duplicate_manifest
+
+
 def test_cli_parser_requires_the_private_import_contract() -> None:
     parser = build_parser()
 

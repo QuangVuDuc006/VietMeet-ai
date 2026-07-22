@@ -39,6 +39,16 @@ def _order_key(segment: SegmentRecord) -> tuple[str, str, int, int, str, str]:
     return (*_scope(segment), *_rank_key(segment), segment.segment_id)
 
 
+def _stream_order_key(segment: SegmentRecord) -> tuple[str, int, int, str, str]:
+    return (
+        segment.meeting_id,
+        segment.start_ms,
+        segment.end_ms,
+        segment.speaker_id,
+        segment.segment_id,
+    )
+
+
 def _overlaps(first: SegmentRecord, second: SegmentRecord) -> bool:
     return first.start_ms < second.end_ms and second.start_ms < first.end_ms
 
@@ -49,11 +59,20 @@ def _group_id(members: Sequence[SegmentRecord]) -> str:
 
 
 def _require_globally_unique_segment_ids(segments: Sequence[SegmentRecord]) -> None:
-    previously_seen: list[str] = []
+    previously_seen: set[str] = set()
     for segment in segments:
         if segment.segment_id in previously_seen:
             raise ValueError("segment identifiers must be globally unique")
-        previously_seen.append(segment.segment_id)
+        previously_seen.add(segment.segment_id)
+
+
+def _is_scorable_speech(segment: SegmentRecord) -> bool:
+    return bool(
+        segment.scorable
+        and segment.uncertainty != "unscorable"
+        and segment.non_speech_event is None
+        and segment.verbatim_text.strip().casefold() != "[unk]"
+    )
 
 
 def assign_overlap_roles(segments: Sequence[SegmentRecord]) -> tuple[SegmentRecord, ...]:
@@ -72,18 +91,27 @@ def assign_overlap_roles(segments: Sequence[SegmentRecord]) -> tuple[SegmentReco
                 if first.speaker_id == second.speaker_id and _overlaps(first, second):
                     raise ValueError("ELAN annotations contain a same-speaker overlap")
 
-        adjacency = {segment.segment_id: set() for segment in records}
-        by_id = {segment.segment_id: segment for segment in records}
-        if len(by_id) != len(records):
-            raise ValueError("segment identifiers must be unique before overlap assignment")
-        for index, first in enumerate(records):
-            for second in records[index + 1 :]:
+        candidates = [segment for segment in records if _is_scorable_speech(segment)]
+        for segment in records:
+            if not _is_scorable_speech(segment):
+                updated[segment.segment_id] = segment.model_copy(
+                    update={
+                        "overlap_role": "none",
+                        "overlap_group_id": None,
+                        "overlap_rank": None,
+                    }
+                )
+
+        adjacency = {segment.segment_id: set() for segment in candidates}
+        by_id = {segment.segment_id: segment for segment in candidates}
+        for index, first in enumerate(candidates):
+            for second in candidates[index + 1 :]:
                 if first.speaker_id != second.speaker_id and _overlaps(first, second):
                     adjacency[first.segment_id].add(second.segment_id)
                     adjacency[second.segment_id].add(first.segment_id)
 
         visited: set[str] = set()
-        for segment in records:
+        for segment in candidates:
             if segment.segment_id in visited:
                 continue
             pending = [segment.segment_id]
@@ -127,7 +155,7 @@ def assemble_meeting_reference(segments: Sequence[SegmentRecord]) -> ScorableRef
     """Build the primary stream and normalize only after concatenating its text."""
 
     _require_globally_unique_segment_ids(segments)
-    ordered = tuple(sorted(segments, key=_order_key))
+    ordered = tuple(sorted(segments, key=_stream_order_key))
     unknown_ids = {
         segment.segment_id
         for segment in ordered

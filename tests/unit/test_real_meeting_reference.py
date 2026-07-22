@@ -127,6 +127,46 @@ def test_public_reference_entrypoints_reject_global_segment_id_collisions(
     assert private_id not in str(error.value)
 
 
+def test_reference_orders_same_meeting_excerpts_by_absolute_time_not_opaque_id() -> None:
+    early = _segment("early", "speaker_a", 100, 200, "early").model_copy(
+        update={"excerpt_id": "z_reverse_id"}
+    )
+    late = _segment("late", "speaker_a", 300, 400, "late").model_copy(
+        update={"excerpt_id": "a_reverse_id"}
+    )
+
+    reference = assemble_meeting_reference((late, early))
+
+    assert tuple(segment.segment_id for segment in reference.segments) == ("early", "late")
+    assert reference.verbatim_text == "early late"
+
+
+@pytest.mark.parametrize(
+    ("text", "segment_changes"),
+    (
+        ("[UNK]", {"scorable": False, "uncertainty": "unscorable"}),
+        ("[noise]", {"scorable": False, "non_speech_event": "noise"}),
+    ),
+)
+def test_unscorable_and_non_speech_overlap_never_determine_primary(
+    text: str, segment_changes: dict[str, object]
+) -> None:
+    excluded = _segment("excluded", "speaker_x", 0, 500, text).model_copy(update=segment_changes)
+    primary = _segment("primary", "speaker_a", 100, 300, "keep primary")
+    secondary = _segment("secondary", "speaker_b", 150, 250, "drop secondary")
+
+    assigned = assign_overlap_roles((excluded, secondary, primary))
+    by_id = {segment.segment_id: segment for segment in assigned}
+    reference = assemble_meeting_reference(assigned)
+
+    assert by_id["excluded"].overlap_role == "none"
+    assert by_id["excluded"].overlap_rank is None
+    assert by_id["primary"].overlap_role == "primary"
+    assert by_id["primary"].overlap_rank == 0
+    assert by_id["secondary"].overlap_role == "secondary"
+    assert reference.verbatim_text == "keep primary"
+
+
 def test_assembles_primary_stream_and_separates_unk_and_non_speech() -> None:
     speech = _segment("speech", "speaker_a", 0, 100, "Xin,")
     secondary = _segment("secondary", "speaker_b", 0, 100, "không lấy").model_copy(
