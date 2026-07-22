@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 
 import pytest
 from scripts.import_elan_annotations import build_parser, main
 
 from evaluation.real_meeting.elan import import_eaf
-from evaluation.real_meeting.privacy import validate_private_root
+from evaluation.real_meeting.privacy import ValidatedPrivateLocation, validate_private_root
 from evaluation.real_meeting.schema import ExcerptRecord, SpeakerRecord
 
 
@@ -164,6 +165,23 @@ def test_requires_bom_free_strict_utf8(tmp_path: Path, data: bytes) -> None:
 
 
 @pytest.mark.parametrize(
+    "declaration",
+    (
+        '<?xml version="1.0" encoding="UTF-16"?>',
+        "<?XmL version='1.0' EnCoDiNg = 'uTf-16'?>",
+        '  <?xml\n version = "1.0"\n encoding \t = \t "UTF-16" ?>',
+    ),
+)
+def test_rejects_bom_free_utf8_bytes_declaring_non_utf8(tmp_path: Path, declaration: str) -> None:
+    original = _eaf().decode("utf-8")
+    data = (declaration + original[original.index("?>") + 2 :]).encode("utf-8")
+    location, relative, excerpt, speakers = _fixture(tmp_path, data)
+
+    with pytest.raises(ValueError, match="valid BOM-free UTF-8"):
+        import_eaf(location, relative, excerpt, speakers)
+
+
+@pytest.mark.parametrize(
     "attribute",
     (
         'MEDIA_URL="file:///private/audio.wav"',
@@ -299,9 +317,13 @@ def test_import_marks_unk_and_non_speech_as_distinct_unscorable_records(
     assert non_speech.non_speech_event == "noise"
 
 
-def test_cli_imports_to_capability_owned_atomic_jsonl_output(tmp_path: Path) -> None:
-    location, relative, excerpt, speakers = _fixture(tmp_path)
-    manifests = location.root / "manifests"
+def _write_cli_inputs(
+    location: ValidatedPrivateLocation,
+    excerpt: ExcerptRecord,
+    speakers: tuple[SpeakerRecord, ...],
+) -> None:
+    root = location.root
+    manifests = root / "manifests"
     manifests.mkdir()
     (manifests / "excerpts.jsonl").write_text(
         json.dumps(excerpt.model_dump(mode="json"), ensure_ascii=False) + "\n",
@@ -314,28 +336,109 @@ def test_cli_imports_to_capability_owned_atomic_jsonl_output(tmp_path: Path) -> 
         ),
         encoding="utf-8",
     )
+    (manifests / "meetings.jsonl").write_bytes(b"synthetic meeting input\n")
+    (root / "dataset.json").write_bytes(b"synthetic dataset input\n")
+    (root / "audio" / "canonical").mkdir(parents=True)
+    (root / "audio" / "canonical" / "input.wav").write_bytes(b"synthetic audio input")
 
-    result = main(
-        [
-            "--private-root",
-            str(location.root),
-            "--repository-root",
-            str(location.repository_root),
-            "--meeting-id",
-            excerpt.meeting_id,
-            "--excerpt-id",
-            excerpt.excerpt_id,
-            "--eaf",
-            relative.as_posix(),
-            "--output",
-            "generated/segments.jsonl",
-        ]
-    )
+
+def _cli_arguments(
+    location: ValidatedPrivateLocation,
+    relative: PurePosixPath,
+    excerpt: ExcerptRecord,
+    output: str,
+) -> list[str]:
+    return [
+        "--private-root",
+        str(location.root),
+        "--repository-root",
+        str(location.repository_root),
+        "--meeting-id",
+        excerpt.meeting_id,
+        "--excerpt-id",
+        excerpt.excerpt_id,
+        "--eaf",
+        relative.as_posix(),
+        "--output",
+        output,
+    ]
+
+
+@pytest.mark.parametrize(
+    "output",
+    ("manifests/segments.jsonl", "generated/segments.jsonl", "generated/nested/segments.jsonl"),
+)
+def test_cli_imports_only_to_canonical_or_generated_atomic_jsonl_output(
+    tmp_path: Path, output: str
+) -> None:
+    location, relative, excerpt, speakers = _fixture(tmp_path)
+    _write_cli_inputs(location, excerpt, speakers)
+
+    result = main(_cli_arguments(location, relative, excerpt, output))
 
     assert result == 0
-    output = location.read_text(PurePosixPath("generated/segments.jsonl"))
-    assert json.loads(output)["segment_id"] == "excerpt_001_segment_000001"
-    assert not tuple((location.root / "generated").glob("*.tmp"))
+    payload = location.read_text(PurePosixPath(output))
+    assert json.loads(payload)["segment_id"] == "excerpt_001_segment_000001"
+    assert not tuple((location.root / PurePosixPath(output).parent).glob("*.tmp"))
+
+
+@pytest.mark.parametrize(
+    ("output", "protected_input"),
+    (
+        ("annotations/synthetic.eaf", "annotations/synthetic.eaf"),
+        ("manifests/meetings.jsonl", "manifests/meetings.jsonl"),
+        ("manifests/excerpts.jsonl", "manifests/excerpts.jsonl"),
+        ("manifests/speakers.jsonl", "manifests/speakers.jsonl"),
+        ("dataset.json", "dataset.json"),
+        ("audio/canonical/input.wav", "audio/canonical/input.wav"),
+        ("reports/private/segments.jsonl", None),
+    ),
+)
+def test_cli_rejects_private_inputs_and_non_generated_outputs_without_writing(
+    tmp_path: Path, output: str, protected_input: str | None
+) -> None:
+    location, relative, excerpt, speakers = _fixture(tmp_path)
+    _write_cli_inputs(location, excerpt, speakers)
+    before = (
+        location.read_bytes(PurePosixPath(protected_input)) if protected_input is not None else None
+    )
+
+    result = main(_cli_arguments(location, relative, excerpt, output))
+
+    assert result == 2
+    if protected_input is not None:
+        assert location.read_bytes(PurePosixPath(protected_input)) == before
+    else:
+        assert not (location.root / output).exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case aliases are platform-specific")
+def test_cli_rejects_windows_case_alias_of_private_input_without_writing(tmp_path: Path) -> None:
+    location, relative, excerpt, speakers = _fixture(tmp_path)
+    _write_cli_inputs(location, excerpt, speakers)
+    protected = PurePosixPath("manifests/excerpts.jsonl")
+    before = location.read_bytes(protected)
+
+    result = main(_cli_arguments(location, relative, excerpt, "MANIFESTS/EXCERPTS.JSONL"))
+
+    assert result == 2
+    assert location.read_bytes(protected) == before
+
+
+def test_cli_rejects_eaf_alias_inside_allowed_generated_boundary(tmp_path: Path) -> None:
+    location, original_relative, excerpt, speakers = _fixture(tmp_path)
+    generated_eaf = PurePosixPath("generated/source.eaf")
+    location.create_output_directory(generated_eaf.parent)
+    eaf_bytes = location.read_bytes(original_relative)
+    (location.root / generated_eaf).write_bytes(eaf_bytes)
+    excerpt = excerpt.model_copy(update={"annotation_path": generated_eaf.as_posix()})
+    _write_cli_inputs(location, excerpt, speakers)
+    before = location.read_bytes(generated_eaf)
+
+    result = main(_cli_arguments(location, generated_eaf, excerpt, generated_eaf.as_posix()))
+
+    assert result == 2
+    assert location.read_bytes(generated_eaf) == before
 
 
 def test_cli_parser_requires_the_private_import_contract() -> None:

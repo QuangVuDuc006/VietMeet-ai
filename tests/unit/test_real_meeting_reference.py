@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+
 import pytest
 
 from evaluation.real_meeting.reference import (
@@ -97,6 +99,32 @@ def test_overlap_groups_do_not_cross_excerpt_scope() -> None:
     assert by_id["one"].overlap_role == "primary"
     assert by_id["two"].overlap_role == "secondary"
     assert by_id["three"].overlap_role == "none"
+
+
+@pytest.mark.parametrize("entrypoint", (assign_overlap_roles, assemble_meeting_reference))
+@pytest.mark.parametrize(
+    "scope_update",
+    ({"meeting_id": "meeting_002"}, {"excerpt_id": "excerpt_002"}),
+)
+def test_public_reference_entrypoints_reject_global_segment_id_collisions(
+    entrypoint: Callable[[Sequence[SegmentRecord]], object], scope_update: dict[str, str]
+) -> None:
+    private_id = "PRIVATE_COLLISION_ID"
+    scorable = _segment(private_id, "speaker_a", 0, 100, "scorable speech")
+    unknown = _segment(
+        private_id,
+        "speaker_b",
+        200,
+        300,
+        "[UNK]",
+        scorable=False,
+        uncertainty="unscorable",
+    ).model_copy(update=scope_update)
+
+    with pytest.raises(ValueError, match="globally unique") as error:
+        entrypoint((scorable, unknown))
+
+    assert private_id not in str(error.value)
 
 
 def test_assembles_primary_stream_and_separates_unk_and_non_speech() -> None:

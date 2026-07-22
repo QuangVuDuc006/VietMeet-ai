@@ -48,9 +48,18 @@ def _group_id(members: Sequence[SegmentRecord]) -> str:
     return "overlap_" + hashlib.sha256(identity).hexdigest()[:20]
 
 
+def _require_globally_unique_segment_ids(segments: Sequence[SegmentRecord]) -> None:
+    previously_seen: list[str] = []
+    for segment in segments:
+        if segment.segment_id in previously_seen:
+            raise ValueError("segment identifiers must be globally unique")
+        previously_seen.append(segment.segment_id)
+
+
 def assign_overlap_roles(segments: Sequence[SegmentRecord]) -> tuple[SegmentRecord, ...]:
     """Assign one primary per cross-speaker overlap using the frozen rank tuple."""
 
+    _require_globally_unique_segment_ids(segments)
     ordered = tuple(sorted(segments, key=_order_key))
     grouped: dict[tuple[str, str], list[SegmentRecord]] = defaultdict(list)
     for segment in ordered:
@@ -117,6 +126,7 @@ def assign_overlap_roles(segments: Sequence[SegmentRecord]) -> tuple[SegmentReco
 def assemble_meeting_reference(segments: Sequence[SegmentRecord]) -> ScorableReference:
     """Build the primary stream and normalize only after concatenating its text."""
 
+    _require_globally_unique_segment_ids(segments)
     ordered = tuple(sorted(segments, key=_order_key))
     unknown_ids = {
         segment.segment_id

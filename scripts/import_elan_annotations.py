@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
@@ -24,6 +25,13 @@ from evaluation.real_meeting.run_state import _atomic_write  # noqa: E402
 from evaluation.real_meeting.schema import ExcerptRecord, SpeakerRecord  # noqa: E402
 
 _Record = TypeVar("_Record", bound=BaseModel)
+_CANONICAL_SEGMENT_OUTPUT = PurePosixPath("manifests/segments.jsonl")
+_FIXED_PRIVATE_INPUTS = (
+    PurePosixPath("dataset.json"),
+    PurePosixPath("manifests/meetings.jsonl"),
+    PurePosixPath("manifests/excerpts.jsonl"),
+    PurePosixPath("manifests/speakers.jsonl"),
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -66,10 +74,35 @@ def _jsonl_bytes(records: Sequence[BaseModel]) -> bytes:
     ).encode("utf-8")
 
 
+def _validated_output_path(
+    location: ValidatedPrivateLocation,
+    output: PurePosixPath,
+    eaf: PurePosixPath,
+) -> PurePosixPath:
+    resolved_output = location.resolve_output(output)
+    is_canonical = output == _CANONICAL_SEGMENT_OUTPUT
+    is_generated = len(output.parts) > 1 and output.parts[0] == "generated"
+    if not is_canonical and not is_generated:
+        raise ValueError("ELAN output must use the generated output boundary")
+
+    normalized_output = os.path.normcase(str(resolved_output))
+    for protected in (*_FIXED_PRIVATE_INPUTS, eaf):
+        resolved_protected = location.resolve_output(protected)
+        if normalized_output == os.path.normcase(str(resolved_protected)):
+            raise ValueError("ELAN output cannot replace a private input")
+    return output
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = build_parser().parse_args(argv)
     try:
         location = validate_private_root(arguments.private_root, arguments.repository_root)
+        eaf_path = PurePosixPath(arguments.eaf)
+        output = _validated_output_path(
+            location,
+            PurePosixPath(arguments.output),
+            eaf_path,
+        )
         excerpts = _load_jsonl(location, PurePosixPath("manifests/excerpts.jsonl"), ExcerptRecord)
         speakers = _load_jsonl(location, PurePosixPath("manifests/speakers.jsonl"), SpeakerRecord)
         matches = [
@@ -86,11 +119,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         segments = import_eaf(
             location,
-            PurePosixPath(arguments.eaf),
+            eaf_path,
             excerpt,
             meeting_speakers,
         )
-        output = PurePosixPath(arguments.output)
         if output.parent != PurePosixPath("."):
             location.create_output_directory(output.parent)
         _atomic_write(location, output, _jsonl_bytes(segments))
