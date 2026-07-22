@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from array import array
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -48,36 +49,33 @@ class AnnotationAgreement:
     left_matching_coverage: float
     right_matching_coverage: float
     matching_coverage: float
+    alignment_available: bool
     review_text_disagreement: bool
     review_boundary_median: bool
     review_boundary_p95: bool
+    review_alignment_unavailable: bool
     review_required: bool
 
 
-@dataclass(frozen=True, slots=True)
-class _IndexedSegment:
-    index: int
-    segment: SegmentRecord
-
-
-@dataclass(frozen=True, slots=True)
-class _MatchState:
-    pairs: tuple[tuple[_IndexedSegment, _IndexedSegment], ...] = ()
-    overlap_ms: int = 0
-    boundary_error_ms: int = 0
+_SKIP_LEFT = 1
+_SKIP_RIGHT = 2
+_MATCH = 3
 
 
 def _scope(segment: SegmentRecord) -> tuple[str, str, str]:
     return segment.meeting_id, segment.excerpt_id, segment.speaker_id
 
 
-def _segment_order(item: _IndexedSegment) -> tuple[int, int, str, str]:
-    segment = item.segment
+def _stable_record_key(segment: SegmentRecord) -> tuple[str, str, str, int, int, str]:
+    """Return only fields that define matching scope, order, and identity."""
+
     return (
+        segment.meeting_id,
+        segment.excerpt_id,
+        segment.speaker_id,
         segment.start_ms,
         segment.end_ms,
         segment.segment_id,
-        segment.model_dump_json(),
     )
 
 
@@ -85,81 +83,124 @@ def _temporal_overlap_ms(left: SegmentRecord, right: SegmentRecord) -> int:
     return max(0, min(left.end_ms, right.end_ms) - max(left.start_ms, right.start_ms))
 
 
-def _state_is_better(candidate: _MatchState, current: _MatchState) -> bool:
-    candidate_score = (
-        len(candidate.pairs),
-        candidate.overlap_ms,
-        -candidate.boundary_error_ms,
-    )
-    current_score = (
-        len(current.pairs),
-        current.overlap_ms,
-        -current.boundary_error_ms,
-    )
-    if candidate_score != current_score:
-        return candidate_score > current_score
-    candidate_keys = tuple(
-        (_segment_order(left), _segment_order(right)) for left, right in candidate.pairs
-    )
-    current_keys = tuple(
-        (_segment_order(left), _segment_order(right)) for left, right in current.pairs
-    )
-    return candidate_keys < current_keys
-
-
-def _best_state(candidates: Sequence[_MatchState]) -> _MatchState:
-    best = candidates[0]
-    for candidate in candidates[1:]:
-        if _state_is_better(candidate, best):
-            best = candidate
-    return best
+def _score_is_better(
+    candidate_matches: int,
+    candidate_overlap_ms: int,
+    candidate_boundary_error_ms: int,
+    current_matches: int,
+    current_overlap_ms: int,
+    current_boundary_error_ms: int,
+) -> bool:
+    if candidate_matches != current_matches:
+        return candidate_matches > current_matches
+    if candidate_overlap_ms != current_overlap_ms:
+        return candidate_overlap_ms > current_overlap_ms
+    return candidate_boundary_error_ms < current_boundary_error_ms
 
 
 def _match_scope(
-    left: Sequence[_IndexedSegment], right: Sequence[_IndexedSegment]
-) -> tuple[tuple[_IndexedSegment, _IndexedSegment], ...]:
-    ordered_left = tuple(sorted(left, key=_segment_order))
-    ordered_right = tuple(sorted(right, key=_segment_order))
+    left: Sequence[SegmentRecord], right: Sequence[SegmentRecord]
+) -> tuple[tuple[SegmentRecord, SegmentRecord], ...]:
+    ordered_left = tuple(sorted(left, key=_stable_record_key))
+    ordered_right = tuple(sorted(right, key=_stable_record_key))
     rows = len(ordered_left) + 1
     columns = len(ordered_right) + 1
-    table = [[_MatchState() for _ in range(columns)] for _ in range(rows)]
+    cell_count = rows * columns
+    match_counts = array("I", [0]) * cell_count
+    overlap_totals = array("Q", [0]) * cell_count
+    boundary_error_totals = array("Q", [0]) * cell_count
+    actions = bytearray(cell_count)
+
+    for left_index in range(1, rows):
+        actions[left_index * columns] = _SKIP_LEFT
+    for right_index in range(1, columns):
+        actions[right_index] = _SKIP_RIGHT
 
     for left_index in range(1, rows):
         for right_index in range(1, columns):
-            candidates = [
-                table[left_index - 1][right_index],
-                table[left_index][right_index - 1],
-            ]
-            left_item = ordered_left[left_index - 1]
-            right_item = ordered_right[right_index - 1]
-            overlap_ms = _temporal_overlap_ms(left_item.segment, right_item.segment)
+            cell = left_index * columns + right_index
+            skip_left_cell = cell - columns
+            skip_right_cell = cell - 1
+            best_matches = match_counts[skip_left_cell]
+            best_overlap_ms = overlap_totals[skip_left_cell]
+            best_boundary_error_ms = boundary_error_totals[skip_left_cell]
+            best_action = _SKIP_LEFT
+
+            # Strict replacement freezes exact-tie precedence as skip-left,
+            # then skip-right, then match after stable input ordering.
+            if _score_is_better(
+                match_counts[skip_right_cell],
+                overlap_totals[skip_right_cell],
+                boundary_error_totals[skip_right_cell],
+                best_matches,
+                best_overlap_ms,
+                best_boundary_error_ms,
+            ):
+                best_matches = match_counts[skip_right_cell]
+                best_overlap_ms = overlap_totals[skip_right_cell]
+                best_boundary_error_ms = boundary_error_totals[skip_right_cell]
+                best_action = _SKIP_RIGHT
+
+            left_segment = ordered_left[left_index - 1]
+            right_segment = ordered_right[right_index - 1]
+            overlap_ms = _temporal_overlap_ms(left_segment, right_segment)
             if overlap_ms:
-                previous = table[left_index - 1][right_index - 1]
-                boundary_error_ms = abs(
-                    left_item.segment.start_ms - right_item.segment.start_ms
-                ) + abs(left_item.segment.end_ms - right_item.segment.end_ms)
-                candidates.append(
-                    _MatchState(
-                        pairs=(*previous.pairs, (left_item, right_item)),
-                        overlap_ms=previous.overlap_ms + overlap_ms,
-                        boundary_error_ms=previous.boundary_error_ms + boundary_error_ms,
-                    )
+                diagonal_cell = skip_left_cell - 1
+                candidate_matches = match_counts[diagonal_cell] + 1
+                candidate_overlap_ms = overlap_totals[diagonal_cell] + overlap_ms
+                candidate_boundary_error_ms = (
+                    boundary_error_totals[diagonal_cell]
+                    + abs(left_segment.start_ms - right_segment.start_ms)
+                    + abs(left_segment.end_ms - right_segment.end_ms)
                 )
-            table[left_index][right_index] = _best_state(candidates)
-    return table[-1][-1].pairs
+                if _score_is_better(
+                    candidate_matches,
+                    candidate_overlap_ms,
+                    candidate_boundary_error_ms,
+                    best_matches,
+                    best_overlap_ms,
+                    best_boundary_error_ms,
+                ):
+                    best_matches = candidate_matches
+                    best_overlap_ms = candidate_overlap_ms
+                    best_boundary_error_ms = candidate_boundary_error_ms
+                    best_action = _MATCH
+
+            match_counts[cell] = best_matches
+            overlap_totals[cell] = best_overlap_ms
+            boundary_error_totals[cell] = best_boundary_error_ms
+            actions[cell] = best_action
+
+    pairs: list[tuple[SegmentRecord, SegmentRecord]] = []
+    left_index = len(ordered_left)
+    right_index = len(ordered_right)
+    while left_index or right_index:
+        action = actions[left_index * columns + right_index]
+        if action == _MATCH:
+            pairs.append((ordered_left[left_index - 1], ordered_right[right_index - 1]))
+            left_index -= 1
+            right_index -= 1
+        elif action == _SKIP_LEFT:
+            left_index -= 1
+        elif action == _SKIP_RIGHT:
+            right_index -= 1
+        else:  # pragma: no cover - only the initialized origin has no action
+            raise RuntimeError("invalid annotation matching backpointer")
+    pairs.reverse()
+    return tuple(pairs)
 
 
 def _match_segments(
     left: Sequence[SegmentRecord], right: Sequence[SegmentRecord]
-) -> tuple[tuple[_IndexedSegment, _IndexedSegment], ...]:
-    left_groups: dict[tuple[str, str, str], list[_IndexedSegment]] = defaultdict(list)
-    right_groups: dict[tuple[str, str, str], list[_IndexedSegment]] = defaultdict(list)
-    for index, segment in enumerate(left):
-        left_groups[_scope(segment)].append(_IndexedSegment(index, segment))
-    for index, segment in enumerate(right):
-        right_groups[_scope(segment)].append(_IndexedSegment(index, segment))
+) -> tuple[tuple[SegmentRecord, SegmentRecord], ...]:
+    left_groups: dict[tuple[str, str, str], list[SegmentRecord]] = defaultdict(list)
+    right_groups: dict[tuple[str, str, str], list[SegmentRecord]] = defaultdict(list)
+    for segment in left:
+        left_groups[_scope(segment)].append(segment)
+    for segment in right:
+        right_groups[_scope(segment)].append(segment)
 
-    pairs: list[tuple[_IndexedSegment, _IndexedSegment]] = []
+    pairs: list[tuple[SegmentRecord, SegmentRecord]] = []
     for scope in sorted(left_groups.keys() & right_groups.keys()):
         pairs.extend(_match_scope(left_groups[scope], right_groups[scope]))
     return tuple(pairs)
@@ -209,10 +250,10 @@ def _percentile(values: Sequence[int], percentile: float) -> float | None:
 
 
 def _boundary_statistics(
-    pairs: Sequence[tuple[_IndexedSegment, _IndexedSegment]],
+    pairs: Sequence[tuple[SegmentRecord, SegmentRecord]],
 ) -> tuple[float | None, float | None, float | None, float | None]:
-    start_errors = [abs(left.segment.start_ms - right.segment.start_ms) for left, right in pairs]
-    end_errors = [abs(left.segment.end_ms - right.segment.end_ms) for left, right in pairs]
+    start_errors = [abs(left.start_ms - right.start_ms) for left, right in pairs]
+    end_errors = [abs(left.end_ms - right.end_ms) for left, right in pairs]
     return (
         float(statistics.median(start_errors)) if start_errors else None,
         _percentile(start_errors, 0.95),
@@ -235,14 +276,14 @@ def _set_rates(
 def _tag_rates(
     left: Sequence[SegmentRecord],
     right: Sequence[SegmentRecord],
-    pairs: Sequence[tuple[_IndexedSegment, _IndexedSegment]],
+    pairs: Sequence[tuple[SegmentRecord, SegmentRecord]],
 ) -> tuple[float, float, float]:
     left_tag_count = sum(segment.non_speech_event is not None for segment in left)
     right_tag_count = sum(segment.non_speech_event is not None for segment in right)
     true_positive = sum(
-        left_item.segment.non_speech_event is not None
-        and left_item.segment.non_speech_event == right_item.segment.non_speech_event
-        for left_item, right_item in pairs
+        left_segment.non_speech_event is not None
+        and left_segment.non_speech_event == right_segment.non_speech_event
+        for left_segment, right_segment in pairs
     )
     return _set_rates(true_positive, left_tag_count, right_tag_count)
 
@@ -336,6 +377,7 @@ def compare_annotations(
     left_coverage = _coverage(matched_count, len(left_segments), len(right_segments))
     right_coverage = _coverage(matched_count, len(right_segments), len(left_segments))
     matching_coverage = (left_coverage + right_coverage) / 2
+    alignment_available = matched_count > 0 or not left_segments and not right_segments
 
     review_text = symmetric_wer > TEXT_REVIEW_THRESHOLD
     review_median = any(
@@ -345,6 +387,7 @@ def compare_annotations(
     review_p95 = any(
         _over_threshold(value, BOUNDARY_P95_REVIEW_THRESHOLD_MS) for value in (start_p95, end_p95)
     )
+    review_alignment = not alignment_available
 
     return AnnotationAgreement(
         left_to_right_normalized_wer=left_to_right_wer,
@@ -370,8 +413,10 @@ def compare_annotations(
         left_matching_coverage=left_coverage,
         right_matching_coverage=right_coverage,
         matching_coverage=matching_coverage,
+        alignment_available=alignment_available,
         review_text_disagreement=review_text,
         review_boundary_median=review_median,
         review_boundary_p95=review_p95,
-        review_required=review_text or review_median or review_p95,
+        review_alignment_unavailable=review_alignment,
+        review_required=review_text or review_median or review_p95 or review_alignment,
     )

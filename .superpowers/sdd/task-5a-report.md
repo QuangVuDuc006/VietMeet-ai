@@ -83,3 +83,55 @@ Ruff lint reported `All checks passed!`; Ruff format reported `2 files already f
 The agreement API is fully synthetic and deterministic, but its thresholds are workflow review
 signals rather than evidence that the private 90-minute double-annotation milestone has occurred.
 That human/data milestone remains incomplete until private evidence exists.
+
+## Architect-gate remediation — bounded matching and unavailable alignment
+
+### RED
+
+All architect-gate regressions were added before the remediation implementation.
+
+- The different-speaker and empty-input availability tests exited 1 with `2 failed in 0.40s`;
+  both failures were the expected missing `alignment_available` attribute.
+- The explicit stable-key regression exited 1 with `1 failed in 0.21s`; the expected
+  `_stable_record_key` helper did not exist because matching still serialized full records.
+- The original 500-by-500 sequential scalability regression exited 1 in `9.72s`. Peak traced
+  allocation was `16,251,288` bytes, exceeding its 8 MiB bound and demonstrating retained
+  path-tuple state rather than scalar DP state.
+
+### Implementation
+
+- Each scope preorders annotations by an explicit stable key containing only meeting, excerpt,
+  speaker, start, end, and segment identity. Text, display/normalized representations, PII state,
+  review state, and any future unrelated record fields cannot influence matching ties.
+- Matching stores unsigned scalar match-count, overlap-duration, and boundary-error matrices plus
+  a one-byte backpointer matrix. Exact score ties use fixed precedence after stable ordering:
+  skip-left, then skip-right, then match. Matched pairs are reconstructed once after scoring; no DP
+  cell stores or compares an accumulated path.
+- The stable-key test changes unrelated record fields during an equal-score candidate tie and
+  proves that both the explicit key and final agreement remain unchanged.
+- The final stable scalability fixture uses 400 sequential segments per side. An isolated
+  measurement recorded `3,411,486` peak bytes in `3.65s`, below its non-timing 6 MiB assertion.
+- `alignment_available` is false only when at least one side contains matching candidates and no
+  pair is found. Its separate `review_alignment_unavailable` reason forces `review_required=true`.
+  Two empty sides remain available and do not require review. Partial alignment creates no new
+  coverage trigger.
+- Identical text/timing assigned to different speakers now reports zero WER/CER and zero matching
+  coverage while correctly requiring review for unavailable alignment.
+- Frozen triggers remain strict exceedances of symmetric normalized WER `> 0.05`, boundary median
+  `> 250 ms`, and boundary p95 `> 750 ms`.
+
+### GREEN and final verification
+
+Focused agreement result: exit 0, `29 passed in 5.85s`.
+
+Fresh agreement + Task 5 ELAN/reference/schema + Task 6 metrics/normalization command:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_agreement.py tests\unit\test_real_meeting_elan.py tests\unit\test_real_meeting_reference.py tests\unit\test_real_meeting_schema.py tests\unit\test_evaluation_metrics.py tests\unit\test_evaluation_normalization.py -q
+```
+
+Result: exit 0, `135 passed in 9.50s`.
+
+Fresh quality results: Ruff lint reported `All checks passed!`; Ruff format reported
+`2 files already formatted`; `git diff --check` exited 0 with only Git's LF-to-CRLF working-copy
+warnings.

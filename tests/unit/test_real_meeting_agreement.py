@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import tracemalloc
+
 import pytest
 
+from evaluation.real_meeting import agreement as agreement_module
 from evaluation.real_meeting.agreement import AnnotationAgreement, compare_annotations
 from evaluation.real_meeting.schema import SegmentRecord
 
@@ -159,6 +162,32 @@ def test_matching_is_scoped_by_meeting_excerpt_and_speaker() -> None:
     assert agreement.matching_coverage == 0.0
 
 
+def test_identical_text_and_timing_with_different_speakers_requires_alignment_review() -> None:
+    left = (_segment("left", 0, 1000, "same words", speaker_id="speaker_a"),)
+    right = (_segment("right", 0, 1000, "same words", speaker_id="speaker_b"),)
+
+    agreement = compare_annotations(left, right)
+
+    assert agreement.symmetric_normalized_wer == 0.0
+    assert agreement.symmetric_normalized_cer == 0.0
+    assert agreement.matched_segment_count == 0
+    assert agreement.matching_coverage == 0.0
+    assert agreement.alignment_available is False
+    assert agreement.review_alignment_unavailable is True
+    assert agreement.review_text_disagreement is False
+    assert agreement.review_boundary_median is False
+    assert agreement.review_boundary_p95 is False
+    assert agreement.review_required is True
+
+
+def test_empty_annotations_have_available_alignment_without_review() -> None:
+    agreement = compare_annotations((), ())
+
+    assert agreement.alignment_available is True
+    assert agreement.review_alignment_unavailable is False
+    assert agreement.review_required is False
+
+
 def test_matching_is_one_to_one_monotonic_and_input_order_independent() -> None:
     left = (
         _segment("left_first", 0, 1000),
@@ -208,6 +237,79 @@ def test_equal_cost_match_ties_use_stable_segment_identity_not_input_index() -> 
     reversed_input = compare_annotations(left, (laugh, noise))
 
     assert forward == reversed_input
+
+
+def test_stable_matching_tie_ignores_fields_unrelated_to_alignment() -> None:
+    original = _segment("stable", 0, 1000, "first text")
+    unrelated_changes = original.model_copy(
+        update={
+            "verbatim_text": "other text",
+            "display_text": "other display",
+            "normalized_text": "other normalized",
+            "pii_flag": True,
+            "review_state": "adjudicated",
+        }
+    )
+
+    assert agreement_module._stable_record_key(original) == agreement_module._stable_record_key(
+        unrelated_changes
+    )
+
+    left = (
+        _segment(
+            "left",
+            0,
+            1000,
+            "[noise]",
+            scorable=False,
+            non_speech_event="noise",
+        ),
+    )
+    first_candidate = _segment(
+        "a_noise",
+        0,
+        1000,
+        "[noise]",
+        scorable=False,
+        non_speech_event="noise",
+    )
+    tied_candidate = _segment(
+        "b_laugh",
+        0,
+        1000,
+        "[laugh]",
+        scorable=False,
+        non_speech_event="laugh",
+    )
+    changed_candidate = first_candidate.model_copy(
+        update={"display_text": "future metadata change", "pii_flag": True}
+    )
+
+    assert compare_annotations(left, (first_candidate, tied_candidate)) == compare_annotations(
+        left, (changed_candidate, tied_candidate)
+    )
+
+
+def test_monotonic_matching_uses_bounded_scalar_dp_storage() -> None:
+    segment_count = 400
+    left = tuple(
+        _segment(f"left_{index:04}", index * 20, index * 20 + 15, f"word {index}")
+        for index in range(segment_count)
+    )
+    right = tuple(
+        _segment(f"right_{index:04}", index * 20, index * 20 + 15, f"word {index}")
+        for index in range(segment_count)
+    )
+
+    tracemalloc.start()
+    try:
+        agreement = compare_annotations(left, right)
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert agreement.matched_segment_count == segment_count
+    assert peak_bytes < 6 * 1024 * 1024
 
 
 def test_unmatched_segments_never_contribute_boundary_errors() -> None:
