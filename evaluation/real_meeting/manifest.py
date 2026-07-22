@@ -223,6 +223,7 @@ def validate_bundle(
             )
 
     issues.extend(_same_meeting_excerpt_overlap_issues(bundle.excerpts))
+    issues.extend(_annotation_reuse_issues(bundle.excerpts))
 
     for speaker in bundle.speakers:
         if speaker.meeting_id not in meetings:
@@ -455,8 +456,26 @@ def validate_bundle(
 
 
 def _validate_overlap_fields(segment: SegmentRecord) -> list[ValidationIssue]:
+    if segment.overlap_role == "primary" and segment.overlap_rank != 0:
+        return [
+            _issue(
+                "overlap_rank_role_mismatch",
+                segment.segment_id,
+                "Overlap rank zero is reserved for the primary role.",
+            )
+        ]
+    if segment.overlap_role == "secondary" and (
+        segment.overlap_rank is None or segment.overlap_rank == 0
+    ):
+        return [
+            _issue(
+                "overlap_rank_role_mismatch",
+                segment.segment_id,
+                "Overlap rank zero is reserved for the primary role.",
+            )
+        ]
     if segment.overlap_role == "none" and (
-        segment.overlap_group_id is not None or segment.overlap_rank != 0
+        segment.overlap_group_id is not None or segment.overlap_rank is not None
     ):
         return [
             _issue(
@@ -500,6 +519,32 @@ def _same_meeting_excerpt_overlap_issues(
     return issues
 
 
+def _annotation_reuse_issues(excerpts: Sequence[ExcerptRecord]) -> list[ValidationIssue]:
+    path_owners: dict[str, str] = {}
+    checksum_owners: dict[str, str] = {}
+    issues: list[ValidationIssue] = []
+    for excerpt in excerpts:
+        path_owner = path_owners.setdefault(excerpt.annotation_path, excerpt.excerpt_id)
+        if path_owner != excerpt.excerpt_id:
+            issues.append(
+                _issue(
+                    "annotation_path_reused",
+                    excerpt.excerpt_id,
+                    "Annotation path is reused by another excerpt.",
+                )
+            )
+        checksum_owner = checksum_owners.setdefault(excerpt.annotation_sha256, excerpt.excerpt_id)
+        if checksum_owner != excerpt.excerpt_id:
+            issues.append(
+                _issue(
+                    "annotation_checksum_reused",
+                    excerpt.excerpt_id,
+                    "Annotation checksum is reused by another excerpt.",
+                )
+            )
+    return issues
+
+
 def _canonical_audio_reuse_issues(
     meetings: Sequence[MeetingRecord],
 ) -> list[ValidationIssue]:
@@ -539,6 +584,16 @@ def _overlap_group_issues(segments: Sequence[SegmentRecord]) -> list[ValidationI
     issues: list[ValidationIssue] = []
     for _group_id, members in grouped.items():
         if not members:
+            continue
+        if len({(member.meeting_id, member.excerpt_id) for member in members}) != 1:
+            issues.append(
+                _issue(
+                    "overlap_group_scope_mismatch",
+                    None,
+                    "Overlap group spans multiple meeting or excerpt scopes.",
+                )
+            )
+        if any(member.overlap_rank is None for member in members):
             continue
         ranks = sorted(member.overlap_rank for member in members)
         if 0 not in ranks:
@@ -808,7 +863,6 @@ def _test_closure(bundle: RealMeetingBundle) -> DatasetClosure:
     paths = tuple(
         sorted(
             {
-                *_MANIFEST_RELATIVE_PATHS,
                 *(PurePosixPath(meeting.canonical_audio_path) for meeting in meetings),
                 *(PurePosixPath(excerpt.annotation_path) for excerpt in test_excerpts),
             }

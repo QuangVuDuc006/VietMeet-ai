@@ -215,7 +215,6 @@ def _expected_hash_closures(bundle: RealMeetingBundle) -> tuple[DatasetClosure, 
         segment for segment in bundle.segments if segment.excerpt_id in test_excerpt_ids
     )
     test_paths = {
-        *manifests,
         *(PurePosixPath(meeting.canonical_audio_path) for meeting in test_meetings),
         *(PurePosixPath(excerpt.annotation_path) for excerpt in test_excerpts),
     }
@@ -541,6 +540,45 @@ def test_overlap_groups_have_one_primary_and_deterministic_contiguous_ranks(
     assert expected_code in _codes(changed, registry, verify_files=False)
 
 
+@pytest.mark.parametrize(("role", "rank"), [("primary", 1), ("secondary", 0)])
+def test_overlap_rank_zero_is_reserved_for_primary_role(
+    tmp_path: Path, role: str, rank: int
+) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    segment = bundle.segments[6].model_copy(
+        update={
+            "overlap_role": role,
+            "overlap_group_id": "synthetic_rank_group",
+            "overlap_rank": rank,
+        }
+    )
+    changed = replace(bundle, segments=(*bundle.segments[:6], segment, *bundle.segments[7:]))
+
+    assert "overlap_rank_role_mismatch" in _codes(changed, registry, verify_files=False)
+
+
+def test_overlap_group_cannot_span_meetings_or_excerpts(tmp_path: Path) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    first = bundle.segments[0].model_copy(
+        update={
+            "overlap_role": "primary",
+            "overlap_group_id": "synthetic_cross_scope_group",
+            "overlap_rank": 0,
+        }
+    )
+    second = bundle.segments[1].model_copy(
+        update={
+            "segment_id": "synthetic_cross_scope_segment",
+            "overlap_role": "secondary",
+            "overlap_group_id": "synthetic_cross_scope_group",
+            "overlap_rank": 1,
+        }
+    )
+    changed = replace(bundle, segments=(first, second, *bundle.segments[2:]))
+
+    assert "overlap_group_scope_mismatch" in _codes(changed, registry, verify_files=False)
+
+
 def test_overlapping_speakers_cannot_omit_overlap_group_metadata(tmp_path: Path) -> None:
     bundle, registry = _valid_bundle(tmp_path)
     excerpt = bundle.excerpts[6]
@@ -653,6 +691,33 @@ def test_valid_dataset_and_test_closure_hashes_are_accepted(tmp_path: Path) -> N
     assert "test_hash_mismatch" not in codes
 
 
+def test_test_hash_ignores_dev_only_record_and_manifest_mutations(tmp_path: Path) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    bundle = _with_valid_hashes(bundle)
+    changed_meeting = bundle.meetings[0].model_copy(update={"primary_capture": "phone"})
+    changed = replace(bundle, meetings=(changed_meeting, *bundle.meetings[1:]))
+    _write_bundle_manifests(changed)
+
+    codes = _codes(changed, registry)
+
+    assert "dataset_hash_mismatch" in codes
+    assert "test_hash_mismatch" not in codes
+
+
+def test_test_hash_changes_for_frozen_test_transitive_record_mutation(tmp_path: Path) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    bundle = _with_valid_hashes(bundle)
+    changed_meeting = bundle.meetings[6].model_copy(update={"primary_capture": "phone"})
+    changed = replace(
+        bundle, meetings=(*bundle.meetings[:6], changed_meeting, *bundle.meetings[7:])
+    )
+    _write_bundle_manifests(changed)
+
+    codes = _codes(changed, registry)
+
+    assert "test_hash_mismatch" in codes
+
+
 @pytest.mark.parametrize("kind", ["manifest", "annotation"])
 def test_one_byte_private_closure_mutation_invalidates_hashes(tmp_path: Path, kind: str) -> None:
     bundle, registry = _valid_bundle(tmp_path)
@@ -666,9 +731,11 @@ def test_one_byte_private_closure_mutation_invalidates_hashes(tmp_path: Path, ki
     codes = _codes(bundle, registry)
 
     assert "dataset_hash_mismatch" in codes
-    assert "test_hash_mismatch" in codes
     if kind == "annotation":
+        assert "test_hash_mismatch" in codes
         assert "annotation_checksum_mismatch" in codes
+    else:
+        assert "test_hash_mismatch" not in codes
 
 
 def test_file_verification_and_hashing_use_capability_owned_reads(
@@ -687,6 +754,25 @@ def test_file_verification_and_hashing_use_capability_owned_reads(
 
     assert "dataset_hash_mismatch" not in codes
     assert "test_hash_mismatch" not in codes
+
+
+def test_annotation_path_and_checksum_cannot_be_reused_by_another_excerpt(
+    tmp_path: Path,
+) -> None:
+    bundle, registry = _valid_bundle(tmp_path)
+    source = bundle.excerpts[0]
+    reused = bundle.excerpts[6].model_copy(
+        update={
+            "annotation_path": source.annotation_path,
+            "annotation_sha256": source.annotation_sha256,
+        }
+    )
+    changed = replace(bundle, excerpts=(*bundle.excerpts[:6], reused, *bundle.excerpts[7:]))
+
+    codes = _codes(changed, registry, verify_files=False)
+
+    assert "annotation_path_reused" in codes
+    assert "annotation_checksum_reused" in codes
 
 
 def test_consent_fails_closed_before_hashing(

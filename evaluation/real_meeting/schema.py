@@ -102,7 +102,7 @@ class SegmentRecord(StrictRecord):
     normalized_text: str
     overlap_role: Literal["primary", "secondary", "none"]
     overlap_group_id: str | None = None
-    overlap_rank: Annotated[int, Field(ge=0)] = 0
+    overlap_rank: Annotated[int, Field(ge=0)] | None = None
     uncertainty: Literal["certain", "uncertain", "unscorable"]
     scorable: bool
     non_speech_event: str | None = None
