@@ -327,15 +327,17 @@ def _atomic_write(
             target_data = location.read_bytes(relative_path)
         except (FileNotFoundError, ValueError):
             if previous is not None:
-                backup_cleaned = _restore_previous_generation(
-                    location, target, previous, target_identity
-                )
+                restored = _restore_previous_generation(location, target, previous, target_identity)
+                if restored:
+                    _unlink_if_identity(previous.backup_path, previous.identity)
+                    backup_cleaned = True
             else:
                 _unlink_if_identity(target, target_identity)
             raise ValueError("private atomic write verification failed") from None
         if target_identity != temporary_identity or target_data != data:
             if previous is not None:
                 if _restore_previous_generation(location, target, previous, target_identity):
+                    _unlink_if_identity(previous.backup_path, previous.identity)
                     backup_cleaned = True
             else:
                 _unlink_if_identity(target, target_identity)
@@ -369,8 +371,67 @@ def _atomic_write(
                 root_identity,
                 parent_identity,
             )
-        if previous is not None and not backup_cleaned:
+        if previous is not None and not replaced and not backup_cleaned:
             _unlink_if_identity(previous.backup_path, previous.identity)
+
+
+def _write_capability_file(
+    location: ValidatedPrivateLocation,
+    relative_path: PurePosixPath,
+    data: bytes,
+) -> tuple[Path, tuple[object, object]]:
+    target = location.resolve_output(relative_path)
+    root_identity = _path_identity(location.root)
+    parent_identity = _path_identity(target.parent)
+    handle = None
+    target_identity: tuple[object, object] | None = None
+    completed = False
+    try:
+        handle = open(target, "xb")  # noqa: SIM115 - spans capability revalidation
+        try:
+            opened_metadata = os.fstat(handle.fileno())
+        except OSError:
+            raise ValueError("private output identity is unavailable") from None
+        target_identity = _file_identity(opened_metadata)
+        target_identity = _verify_opened_temporary(location, relative_path, handle)
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+        _verify_opened_temporary(location, relative_path, handle)
+        handle.close()
+        handle = None
+        resolved = location.resolve_output(relative_path)
+        if _safe_identity(resolved) != target_identity:
+            raise ValueError("private output changed before completion")
+        if location.read_bytes(relative_path) != data:
+            raise ValueError("private output verification failed")
+        _fsync_directory(resolved.parent)
+        completed = True
+        return resolved, target_identity
+    except ValueError:
+        raise
+    except OSError:
+        raise ValueError("private output write failed") from None
+    finally:
+        if handle is not None:
+            try:
+                handle.seek(0)
+                handle.truncate(0)
+                handle.flush()
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+            finally:
+                handle.close()
+        if not completed:
+            _remove_temporary_if_identity(
+                location,
+                relative_path,
+                target,
+                target_identity,
+                root_identity,
+                parent_identity,
+            )
 
 
 def _backup_existing_target(
@@ -395,17 +456,7 @@ def _backup_existing_target(
         raise ValueError("private target changed during backup")
 
     backup_relative_path = relative_path.with_name(f".{relative_path.name}.{uuid.uuid4().hex}.bak")
-    backup_path = location.resolve_output(backup_relative_path)
-    try:
-        with open(backup_path, "xb") as handle:  # noqa: SIM115 - explicit backup fsync
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except OSError:
-        raise ValueError("private target backup failed") from None
-    backup_identity = _safe_regular_identity(backup_path)
-    if backup_identity is None:
-        raise ValueError("private target backup identity is unavailable")
+    backup_path, backup_identity = _write_capability_file(location, backup_relative_path, data)
     try:
         if location.read_bytes(backup_relative_path) != data:
             raise ValueError("private target backup verification failed")
@@ -431,18 +482,34 @@ def _restore_previous_generation(
         return False
     if _safe_regular_identity(previous.backup_path) != previous.identity:
         return False
+    restore_relative_path = previous.target_relative_path.with_name(
+        f".{previous.target_relative_path.name}.{uuid.uuid4().hex}.restore"
+    )
+    restore_path: Path | None = None
+    restore_identity: tuple[object, object] | None = None
     try:
         if location.read_bytes(previous.backup_relative_path) != previous.data:
+            return False
+        restore_path, restore_identity = _write_capability_file(
+            location, restore_relative_path, previous.data
+        )
+        if _safe_regular_identity(target) != current_identity:
             return False
         target_path = location.resolve_output(previous.target_relative_path)
         if target_path != target:
             return False
-        os.replace(previous.backup_path, target_path)
-        if _safe_regular_identity(target_path) != previous.identity:
+        os.replace(restore_path, target_path)
+        if _safe_regular_identity(target_path) != restore_identity:
             return False
-        return location.read_bytes(previous.target_relative_path) == previous.data
+        if location.read_bytes(previous.target_relative_path) != previous.data:
+            return False
+        _fsync_directory(target_path.parent)
+        return True
     except (FileNotFoundError, OSError, ValueError):
         return False
+    finally:
+        if restore_path is not None and restore_identity is not None:
+            _unlink_if_identity(restore_path, restore_identity)
 
 
 def _verify_opened_temporary(

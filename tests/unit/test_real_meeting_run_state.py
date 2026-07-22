@@ -354,6 +354,71 @@ def test_failed_overwrite_restores_previous_run_record_generation(
     assert list(run_directory.rglob("*.bak")) == []
 
 
+def test_failed_restore_retains_previous_generation_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    real_replace = os.replace
+    replace_calls = 0
+
+    def fail_restore_verification(source: object, destination: object) -> None:
+        nonlocal replace_calls
+        if Path(destination).name == "run.json":
+            replace_calls += 1
+            if replace_calls == 1:
+                source_path = Path(source)
+                source_path.unlink()
+                source_path.write_bytes(b"attacker-terminal-record")
+        real_replace(source, destination)
+        if Path(destination).name == "run.json" and replace_calls == 2:
+            restored = Path(destination)
+            restored.unlink()
+            restored.write_bytes(b"restore-identity-failure")
+
+    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", fail_restore_verification)
+
+    with pytest.raises(ValueError, match="atomic write verification failed"):
+        journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
+
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    assert replace_calls == 2
+    assert list(run_directory.rglob("*.bak")), "verified backup must remain recoverable"
+    assert not (run_directory / "_COMPLETE").exists()
+
+
+def test_backup_parent_swap_before_open_writes_no_canary_to_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = _create_journal(tmp_path)
+    run_directory = journal.location.root / "runs" / "synthetic_run_001"
+    run_record = run_directory / "run.json"
+    private_canary = "PRIVATE_BACKUP_PARENT_SWAP_CANARY"
+    run_record.write_bytes(private_canary.encode())
+    replacement = run_directory.parent / "synthetic_run_001_replacement"
+    real_open = open
+    swapped = False
+
+    def swap_backup_parent(file: object, mode: str = "r", *args: object, **kwargs: object):
+        nonlocal swapped
+        candidate = Path(file)
+        if not swapped and mode == "xb" and candidate.name.endswith(".bak"):
+            run_directory.rename(replacement)
+            run_directory.mkdir()
+            swapped = True
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", swap_backup_parent)
+
+    with pytest.raises(ValueError, match="changed|atomic write failed|backup verification failed"):
+        journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
+
+    assert swapped
+    assert private_canary.encode() not in b"".join(
+        path.read_bytes() for path in run_directory.rglob("*") if path.is_file()
+    )
+    assert list(run_directory.rglob("*.bak")) == []
+
+
 def test_interrupted_transition_preserves_running_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
