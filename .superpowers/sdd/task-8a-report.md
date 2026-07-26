@@ -1,5 +1,16 @@
 # Task 8A report — additive production diagnostics snapshot
 
+## Runtime replay history
+
+The safe Task 8A runtime change is an inseparable, ordered two-commit code series:
+
+1. `1674b434840c3b8c62a65f920c8b92f46b7bc1f2` — introduces the diagnostics snapshot.
+2. `6b252a8c6966b6852fa102b2bf94992a85b9bac8` — fixes context isolation and restores legacy seam-diagnostics behavior.
+
+Manual integration must apply both full SHAs in that order. The first commit must never be replayed alone because it contains the concurrency and seam-reset regressions corrected by the second commit. Integration may instead omit the entire ordered pair.
+
+Any later commit that changes only this report, including the commit recording this history clarification, is documentation-only. It is not part of the runtime replay series and does not replace either code commit above.
+
 ## Production path changed
 
 - Entrypoint: `SpeechToTextService.transcribe()` resets call-local evidence and publishes `last_transcription_diagnostics` in `finally`, covering both successful returns and escaping exceptions.
@@ -34,7 +45,7 @@
 - The current faster-whisper backend does not expose the primary VAD intervals used by `vad_filter=True`. `primary_vad_intervals` is therefore truthfully `None` and `primary_vad_provenance` is exactly `backend_does_not_expose_primary_vad_intervals`; no VAD recomputation is performed.
 - Calls that fail before a model call report `model_call_seconds=()`. Calls whose model iterator raises before the existing timing measurement completes likewise cannot report a fabricated duration.
 - No seam evidence is represented as `None`; non-chunked/no-plan windows and no completed model calls are represented as empty tuples.
-- This focused commit touches user-sensitive STT paths only inside the isolated worktree. Integration may omit the commit or replay it manually rather than overwriting primary-checkout STT edits.
+- The ordered runtime pair above touches user-sensitive STT paths only inside the isolated worktree. Integration may omit the entire pair or replay both commits in order rather than overwriting primary-checkout STT edits.
 
 ## QA fix round 1
 
