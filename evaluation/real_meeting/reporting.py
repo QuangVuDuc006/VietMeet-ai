@@ -195,14 +195,19 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
         return (ValidationIssue("public_root_unavailable"),)
     issues: list[ValidationIssue] = []
     seen: set[str] = set()
-    for path in _walk_public_files(root):
+    try:
+        paths = _walk_public_files(root)
+    except (OSError, RuntimeError, ValueError):
+        return (ValidationIssue("artifact_scan_failed"),)
+    for path in paths:
         try:
             relative = path.relative_to(root)
             name = relative.as_posix()
-        except ValueError:
+            is_link = _is_link_or_reparse(path)
+        except (OSError, RuntimeError, ValueError):
             issues.append(ValidationIssue("unsafe_artifact"))
             continue
-        if _is_link_or_reparse(path):
+        if is_link:
             issues.append(
                 ValidationIssue("unsafe_artifact", name if name in _PUBLIC_FILES else None)
             )
@@ -212,8 +217,8 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
             continue
         seen.add(name)
         try:
-            content = path.read_bytes()
-        except OSError:
+            content = _read_verified_public(path, _public_path_identity(path))
+        except (OSError, RuntimeError, ValueError):
             issues.append(ValidationIssue("artifact_unreadable", name))
             continue
         if name == "summary.json":
@@ -365,6 +370,10 @@ def _public_summary(result: BenchmarkResult) -> dict[str, object]:
         },
         "performance": _public_performance(result.performance_summary),
         "resource": _public_resource(result.resource_summary),
+        "slice_publication": {
+            "status": "not_available",
+            "reason": "public_slice_taxonomy_not_versioned",
+        },
     }
 
 
@@ -410,10 +419,10 @@ def _public_resource(summary: ResourceSamplingSummary | None) -> dict[str, objec
 def _public_slice_rows(reports: tuple[SliceReport, ...]) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for report in reports:
-        if report.category != "__overall__" or report.label != "__all__":
-            raise ValueError("public report projection is invalid")
         # Suppression happened in slices; do not serialize a row without its aggregate.
         if report.summary is None:
+            continue
+        if report.category != "__overall__" or report.label != "__all__":
             continue
         metrics = _rates_or_none(report.summary.headline_metrics)
         rows.append(
@@ -448,7 +457,10 @@ def _csv_bytes(rows: list[dict[str, object]]) -> bytes:
 def _markdown_bytes(summary: dict[str, object]) -> bytes:
     headline = "not_available" if summary["headline_metrics"] is None else "available"
     status = summary["run"]["status"]  # type: ignore[index]
-    return f"# VietMeet benchmark report\nstatus: {status}\nheadline_metrics: {headline}\n".encode()
+    return (
+        f"# VietMeet benchmark report\nstatus: {status}\nheadline_metrics: {headline}\n"
+        "slice_publication: not_available/public_slice_taxonomy_not_versioned\n"
+    ).encode()
 
 
 def _artifact(relative_path: PurePosixPath, data: bytes, scope: str) -> ArtifactRecord:
@@ -599,7 +611,15 @@ def _validate_summary(content: bytes) -> tuple[ValidationIssue, ...]:
         return (ValidationIssue("invalid_public_schema", "summary.json"),)
     if _contains_private_field(payload):
         return (ValidationIssue("forbidden_private_field", "summary.json"),)
-    allowed = {"schema_version", "run", "headline_metrics", "accuracy", "performance", "resource"}
+    allowed = {
+        "schema_version",
+        "run",
+        "headline_metrics",
+        "accuracy",
+        "performance",
+        "resource",
+        "slice_publication",
+    }
     unknown = _unknown_or_private_keys(payload, allowed)
     if unknown:
         return (ValidationIssue(unknown, "summary.json"),)
@@ -611,6 +631,7 @@ def _validate_summary(content: bytes) -> tuple[ValidationIssue, ...]:
             and _valid_accuracy(payload["accuracy"])
             and _valid_performance(payload["performance"])
             and _valid_resource(payload["resource"])
+            and _valid_slice_publication(payload["slice_publication"])
             and _valid_frozen_headline_relation(
                 payload["run"], payload["accuracy"], payload["headline_metrics"]
             )
@@ -796,16 +817,24 @@ def _valid_resource(value: object) -> bool:
     )
 
 
+def _valid_slice_publication(value: object) -> bool:
+    return value == {
+        "status": "not_available",
+        "reason": "public_slice_taxonomy_not_versioned",
+    }
+
+
 def _safe_reason(value: object) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", value))
 
 
 def _finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, TypeError, ValueError):
+        return False
 
 
 def _nonnegative_int(value: object) -> bool:
@@ -860,11 +889,13 @@ def _validate_markdown(content: bytes) -> tuple[ValidationIssue, ...]:
     except UnicodeDecodeError:
         return (ValidationIssue("invalid_markdown", "report.md"),)
     lines = text.splitlines()
-    if len(lines) != 3 or lines[0] != "# VietMeet benchmark report":
+    if len(lines) != 4 or lines[0] != "# VietMeet benchmark report":
         return (ValidationIssue("invalid_markdown", "report.md"),)
     if lines[1] not in {f"status: {item.value}" for item in RunState} or lines[2] not in {
         "headline_metrics: available",
         "headline_metrics: not_available",
     }:
+        return (ValidationIssue("invalid_markdown", "report.md"),)
+    if lines[3] != "slice_publication: not_available/public_slice_taxonomy_not_versioned":
         return (ValidationIssue("invalid_markdown", "report.md"),)
     return ()

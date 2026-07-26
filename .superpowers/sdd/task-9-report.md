@@ -92,3 +92,30 @@ codebase, so a privileged local attacker can still race precisely inside the
 OS-level replace syscall. The writer fails closed on detection and does not
 return artifact metadata for an unverified generation; this is not claimed to
 be a complete defense against an attacker with filesystem replacement rights.
+
+## Fix round 2 — re-review evidence
+
+- RED/GREEN: validator reads now use the existing identity-verified file-handle
+  primitive instead of `Path.read_bytes`. A deterministic regular-file to
+  symlink swap produces only `artifact_unreadable`; the outside canary is not
+  read or returned.
+- RED/GREEN: validator wraps traversal and per-path filesystem races. `iterdir`,
+  lstat/type, deletion, permission, and reparse failures now return stable safe
+  issue codes (`artifact_scan_failed`, `unsafe_artifact`, or
+  `artifact_unreadable`) without host path or exception text.
+- RED/GREEN: finite-number conversion catches overflow/type/value errors; a
+  4000-digit JSON integer returns `invalid_public_schema` rather than escaping.
+- RED/GREEN: private benchmark slice reports remain accepted and preserved in
+  the private report. Public output suppresses all non-overall rows after
+  checking `summary is None`, emits only the overall CSV row when available,
+  and includes the fixed structured reason
+  `public_slice_taxonomy_not_versioned` in summary and Markdown. No raw slice
+  labels are emitted.
+
+### Fix round 2 verification
+
+- Focused reporting and run-state tests: `75 passed`.
+- Related reporting/privacy/schema/run-state/scoring/slices/performance suite:
+  `221 passed`.
+- Ruff check passed; `ruff format --check` reported three files formatted;
+  `git diff --check` passed.

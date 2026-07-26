@@ -303,8 +303,10 @@ def test_public_summary_validator_requires_complete_cross_field_safe_schema(
     assert [issue.code for issue in validate_public_artifacts(root)] == ["invalid_public_schema"]
 
 
-def test_public_writer_rejects_specific_slice_before_creating_output(tmp_path: Path) -> None:
-    """Break caught: unversioned, caller-controlled slice labels become public output."""
+def test_public_writer_omits_specific_slices_but_keeps_private_benchmark_valid(
+    tmp_path: Path,
+) -> None:
+    """Break caught: taxonomy limits incorrectly reject private benchmark slice reports."""
     result = _result()
     result = BenchmarkResult(
         run_record=result.run_record,
@@ -326,10 +328,85 @@ def test_public_writer_rejects_specific_slice_before_creating_output(tmp_path: P
     )
     root = tmp_path / "public"
 
-    with pytest.raises(ValueError, match="public report projection"):
-        write_public_report(result, root)
+    write_public_report(result, root)
 
-    assert not root.exists()
+    public_bytes = b"".join(path.read_bytes() for path in root.iterdir())
+    summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+    assert b"private-domain" not in public_bytes
+    assert (root / "slices.csv").read_text(encoding="utf-8").splitlines() == [
+        "category,label,meeting_count,duration_ms,preliminary,normalized_wer,normalized_cer,semantic_normalized_wer,semantic_normalized_cer"
+    ]
+    assert summary["slice_publication"] == {
+        "status": "not_available",
+        "reason": "public_slice_taxonomy_not_versioned",
+    }
+
+
+def test_public_validator_rejects_regular_to_symlink_swap_without_reading_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break caught: validation reads outside after a regular file becomes a symlink."""
+    import evaluation.real_meeting.reporting as reporting_module
+
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    summary = root / "summary.json"
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"private":"TRANSCRIPT_CANARY: chim én đọc bí mật"}', encoding="utf-8")
+    original_is_link = reporting_module._is_link_or_reparse
+    calls = 0
+
+    def swap_after_check(path: Path) -> bool:
+        nonlocal calls
+        if path == summary:
+            calls += 1
+            result = original_is_link(path)
+            if calls == 2:
+                summary.unlink()
+                summary.symlink_to(outside)
+            return result
+        return original_is_link(path)
+
+    monkeypatch.setattr(reporting_module, "_is_link_or_reparse", swap_after_check)
+
+    issues = validate_public_artifacts(root)
+
+    assert "artifact_unreadable" in {issue.code for issue in issues}
+    assert all(CANARIES[0] not in repr(issue) for issue in issues)
+
+
+def test_public_validator_contains_directory_scan_races(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break caught: a deletion or permission error in iterdir escapes with host details."""
+    import evaluation.real_meeting.reporting as reporting_module
+
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    canary = "PRIVATE_ITERDIR_CANARY"
+
+    def fail_walk(_root: Path):
+        raise OSError(canary)
+
+    monkeypatch.setattr(reporting_module, "_walk_public_files", fail_walk)
+
+    issues = validate_public_artifacts(root)
+
+    assert [issue.code for issue in issues] == ["artifact_scan_failed"]
+    assert canary not in repr(issues)
+
+
+def test_public_summary_handles_huge_json_integer_as_schema_error(tmp_path: Path) -> None:
+    """Break caught: a 4000-digit JSON integer overflows float conversion in validation."""
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    (root / "summary.json").write_text(
+        '{"schema_version":"real-meeting-public-report-v1","run":{"status":"completed"},'
+        '"headline_metrics":{"normalized_wer":' + "9" * 4000 + "}}",
+        encoding="utf-8",
+    )
+
+    assert [issue.code for issue in validate_public_artifacts(root)] == ["invalid_public_schema"]
 
 
 def test_private_writer_revalidates_location_immediately_before_replace(
