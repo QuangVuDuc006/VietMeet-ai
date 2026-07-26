@@ -232,7 +232,7 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
             continue
         seen.add(name)
         try:
-            content = _read_verified_public(path, _public_path_identity(path))
+            content = _read_verified_public(path, _public_path_identity(path), anchor)
         except (OSError, RuntimeError, ValueError):
             issues.append(ValidationIssue("artifact_unreadable", name))
             continue
@@ -563,6 +563,7 @@ def _atomic_public_write(root: Path, filename: str, data: bytes) -> bytes:
     target = root / filename
     temporary = root / f".{filename}.{uuid.uuid4().hex}.tmp"
     root_identity = _public_path_identity(root)
+    root_anchor = _capture_public_root_anchor(root)
     temporary_identity: tuple[object, object] | None = None
     replaced = False
     try:
@@ -583,7 +584,7 @@ def _atomic_public_write(root: Path, filename: str, data: bytes) -> bytes:
         replaced = True
         if _public_path_identity(root) != root_identity:
             raise ValueError("public output root changed")
-        written = _read_verified_public(target, temporary_identity)
+        written = _read_verified_public(target, temporary_identity, root_anchor)
         if written != data:
             raise ValueError("public atomic write verification failed")
         return written
@@ -614,7 +615,11 @@ def _safe_public_path_identity(path: Path) -> tuple[object, object] | None:
         return None
 
 
-def _read_verified_public(target: Path, expected_identity: tuple[object, object] | None) -> bytes:
+def _read_verified_public(
+    target: Path,
+    expected_identity: tuple[object, object] | None,
+    root_anchor: _PublicRootAnchor,
+) -> bytes:
     try:
         with open(target, "rb") as handle:
             opened_identity = _public_file_identity(os.fstat(handle.fileno()))
@@ -624,7 +629,12 @@ def _read_verified_public(target: Path, expected_identity: tuple[object, object]
                 or _is_link_or_reparse(target)
             ):
                 raise ValueError("public atomic write verification failed")
-            return handle.read()
+            if not _verify_public_root_anchor(root_anchor):
+                raise ValueError("public atomic write verification failed")
+            content = handle.read()
+            if not _verify_public_root_anchor(root_anchor):
+                raise ValueError("public atomic write verification failed")
+            return content
     except ValueError:
         raise
     except OSError:

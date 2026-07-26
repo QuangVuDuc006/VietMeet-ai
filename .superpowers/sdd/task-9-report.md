@@ -143,3 +143,32 @@ be a complete defense against an attacker with filesystem replacement rights.
 
 The earlier residual remains: this implementation does not claim protection
 against a swap-and-restore wholly inside an OS syscall/check window.
+
+## Fix round 4 — pre-read public-root revalidation
+
+- RED: a deterministic regression swaps the public root on the second
+  `summary.json` link check, after the validator's per-loop anchor check. The
+  original implementation opened and identity-verified the outside file, then
+  invoked the custom outside-handle read spy before its post-read anchor check;
+  the focused test failed with `outside_read_calls == [True]`.
+- GREEN: `_read_verified_public` now requires the captured `_PublicRootAnchor`,
+  preserves the opened-handle/path/link identity checks, revalidates the anchor
+  immediately before `handle.read()`, and revalidates again after the read. An
+  invalid anchor closes the handle without reading. Both validation and public
+  writer verification pass their captured root anchor.
+- The regression requires the validator to return only `unsafe_public_root`,
+  never invoke the outside read spy, and expose neither the outside canary nor
+  its path.
+
+### Fix round 4 verification
+
+- Focused new regression: `1 passed` after the expected RED failure.
+- Full reporting tests: `29 passed`.
+- Related reporting/privacy/schema/run-state/scoring/slices/performance suite:
+  `224 passed`.
+- Ruff check passed; Ruff format check reported both changed Python files
+  already formatted; `git diff --check` passed.
+
+The remaining race is limited to a swap-and-restore wholly inside the final
+anchor-check/read syscall boundary; this user-space implementation does not
+claim to close that OS-level window.
