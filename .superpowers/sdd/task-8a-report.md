@@ -35,3 +35,13 @@
 - Calls that fail before a model call report `model_call_seconds=()`. Calls whose model iterator raises before the existing timing measurement completes likewise cannot report a fabricated duration.
 - No seam evidence is represented as `None`; non-chunked/no-plan windows and no completed model calls are represented as empty tuples.
 - This focused commit touches user-sensitive STT paths only inside the isolated worktree. Integration may omit the commit or replay it manually rather than overwriting primary-checkout STT edits.
+
+## QA fix round 1
+
+- Observable snapshot isolation RED: while transcription A remained active, transcription B completed in another thread; A then observed B's shared snapshot with `model_call_seconds=(0.25,)` instead of `None`.
+- Legacy seam persistence RED: after a real successful seam reconciliation, a direct non-chunk transcription incorrectly cleared `last_seam_reconciliation_diagnostics` to `None`.
+- Minimal fix: the published `last_transcription_diagnostics` value is now a per-context `ContextVar`. Every call sets its context value to `None` immediately, publishes its immutable snapshot in `finally`, and leaves that completed snapshot available in the same context. Mutable evidence still uses a token that is reset in `finally`, so nested transcription restores the outer accumulator without leaking timings.
+- Legacy compatibility fix: `last_seam_reconciliation_diagnostics` is reset only when entering chunk transcription, matching the pre-Task-8A behavior. Direct calls leave the legacy property intact while their new snapshot truthfully uses `seam_reconciliation=None`.
+- Focused GREEN: concurrent, reentrant, normal, no-speech, failure, long-audio, seam success, and seam failure diagnostics nodes passed, `8 passed in 0.38s`.
+- Full related STT GREEN: `236 passed in 3.56s`.
+- Ruff check passed, Ruff format check reported all four files already formatted, and scoped `git diff --check` passed.

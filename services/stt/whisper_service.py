@@ -448,7 +448,12 @@ class SpeechToTextService:
         self._runtime: RuntimeConfiguration | None = None
         self._model_lock = threading.Lock()
         self._last_seam_reconciliation_diagnostics: SeamReconciliationDiagnostics | None = None
-        self._last_transcription_diagnostics: TranscriptionDiagnostics | None = None
+        self._last_transcription_diagnostics: ContextVar[TranscriptionDiagnostics | None] = (
+            ContextVar(
+                "last_transcription_diagnostics",
+                default=None,
+            )
+        )
         self._transcription_evidence: ContextVar[_TranscriptionEvidence | None] = ContextVar(
             "transcription_evidence",
             default=None,
@@ -466,7 +471,7 @@ class SpeechToTextService:
 
     @property
     def last_transcription_diagnostics(self) -> TranscriptionDiagnostics | None:
-        return self._last_transcription_diagnostics
+        return self._last_transcription_diagnostics.get()
 
     def _record_model_call_seconds(self, inference_seconds: float) -> None:
         evidence = self._transcription_evidence.get()
@@ -578,8 +583,7 @@ class SpeechToTextService:
         on_progress: Callable[[int, int], None] | None = None,
         on_merge_start: Callable[[], None] | None = None,
     ) -> TranscriptionResult:
-        self._last_transcription_diagnostics = None
-        self._last_seam_reconciliation_diagnostics = None
+        self._last_transcription_diagnostics.set(None)
         evidence = _TranscriptionEvidence()
         evidence_token = self._transcription_evidence.set(evidence)
         try:
@@ -627,12 +631,14 @@ class SpeechToTextService:
                 on_progress(1, 1)
             return result
         finally:
-            self._last_transcription_diagnostics = TranscriptionDiagnostics(
-                primary_vad_intervals=None,
-                primary_vad_provenance=("backend_does_not_expose_primary_vad_intervals"),
-                chunk_windows=evidence.chunk_windows,
-                model_call_seconds=tuple(evidence.model_call_seconds),
-                seam_reconciliation=evidence.seam_reconciliation,
+            self._last_transcription_diagnostics.set(
+                TranscriptionDiagnostics(
+                    primary_vad_intervals=None,
+                    primary_vad_provenance=("backend_does_not_expose_primary_vad_intervals"),
+                    chunk_windows=evidence.chunk_windows,
+                    model_call_seconds=tuple(evidence.model_call_seconds),
+                    seam_reconciliation=evidence.seam_reconciliation,
+                )
             )
             self._transcription_evidence.reset(evidence_token)
 
@@ -644,6 +650,7 @@ class SpeechToTextService:
         on_progress: Callable[[int, int], None] | None,
         on_merge_start: Callable[[], None] | None,
     ) -> TranscriptionResult:
+        self._last_seam_reconciliation_diagnostics = None
         _retry_pending_temp_directory_cleanup()
         if not math.isfinite(duration_seconds):
             self._reject_result(

@@ -671,6 +671,10 @@ def test_secondary_decode_anchors_whisper_timestamps_after_leading_silence(
             [SimpleNamespace(start=0.0, end=0.4, text="anchored phrase")],
             SimpleNamespace(language="vi", language_probability=0.9),
         ),
+        (
+            [SimpleNamespace(start=0.1, end=0.5, text="direct phrase")],
+            SimpleNamespace(language="vi", language_probability=0.95),
+        ),
     ]
     observed_vad = stub_seam_vad(monkeypatch, (0.8, 1.3))
     model = WindowModel(outputs)
@@ -710,6 +714,15 @@ def test_secondary_decode_anchors_whisper_timestamps_after_leading_silence(
     assert interval.cropped_duration == pytest.approx(0.5)
     assert interval.raw_whisper_timestamps == ((0.0, 0.4),)
     assert interval.final_absolute_timestamps[0] == pytest.approx((1.3, 1.7))
+
+    stt.chunk_policy = ChunkPolicy(enabled=False)
+    direct = stt.transcribe(write_wav(tmp_path / "direct.wav", 1.0), 1.0)
+
+    assert [segment.text for segment in direct.segments] == ["direct phrase"]
+    assert stt.last_seam_reconciliation_diagnostics is diagnostics
+    direct_diagnostics = stt.last_transcription_diagnostics
+    assert direct_diagnostics is not None
+    assert direct_diagnostics.seam_reconciliation is None
 
 
 def test_secondary_decode_anchors_raw_zero_to_two_seconds_after_leading_silence(

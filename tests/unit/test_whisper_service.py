@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, asdict, fields
 from pathlib import Path
-from threading import Event
+from threading import Event, local
 from types import SimpleNamespace
 from typing import Any
 
@@ -287,22 +287,38 @@ def test_failed_transcription_replaces_success_diagnostics_without_stale_evidenc
     assert failed_diagnostics.model_call_seconds == pytest.approx((0.3,))
 
 
-def test_concurrent_transcriptions_keep_call_local_diagnostics(tmp_path: Path) -> None:
+def test_concurrent_transcriptions_keep_call_local_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     first_entered_model = Event()
     second_completed_transcription = Event()
+    thread_clock = local()
+    first_observed_diagnostics: list[TranscriptionDiagnostics | None] = []
+
+    def monotonic() -> float:
+        call_number = getattr(thread_clock, "call_number", 0)
+        thread_clock.call_number = call_number + 1
+        if call_number == 0:
+            return 0.0
+        return thread_clock.inference_seconds
 
     class CoordinatedModel:
         def transcribe(self, audio: str, **_kwargs: object) -> tuple[Iterator[Any], Any]:
             if Path(audio).name == "first.wav":
+                thread_clock.inference_seconds = 0.125
                 first_entered_model.set()
                 assert second_completed_transcription.wait(timeout=2)
+                first_observed_diagnostics.append(service.last_transcription_diagnostics)
             else:
+                thread_clock.inference_seconds = 0.25
                 assert first_entered_model.wait(timeout=2)
             return iter([SimpleNamespace(start=0.0, end=0.5, text=Path(audio).stem)]), (
                 SimpleNamespace(language="vi", language_probability=0.9)
             )
 
     service = make_service(CoordinatedModel())  # type: ignore[arg-type]
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", monotonic)
     first_audio = tmp_path / "first.wav"
     second_audio = tmp_path / "second.wav"
     first_audio.write_bytes(b"synthetic first audio")
@@ -326,8 +342,42 @@ def test_concurrent_transcriptions_keep_call_local_diagnostics(tmp_path: Path) -
 
     assert first_diagnostics is not None
     assert second_diagnostics is not None
-    assert len(first_diagnostics.model_call_seconds) == 1
-    assert len(second_diagnostics.model_call_seconds) == 1
+    assert first_observed_diagnostics == [None]
+    assert first_diagnostics.model_call_seconds == (0.125,)
+    assert second_diagnostics.model_call_seconds == (0.25,)
+
+
+def test_reentrant_transcription_restores_outer_evidence_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested_diagnostics: list[TranscriptionDiagnostics | None] = []
+    outer_audio = tmp_path / "outer.wav"
+    inner_audio = tmp_path / "inner.wav"
+    outer_audio.write_bytes(b"synthetic outer audio")
+    inner_audio.write_bytes(b"synthetic inner audio")
+
+    class ReentrantModel:
+        def transcribe(self, audio: str, **_kwargs: object) -> tuple[Iterator[Any], Any]:
+            if Path(audio).name == "outer.wav":
+                service.transcribe(inner_audio, 1.0)
+                nested_diagnostics.append(service.last_transcription_diagnostics)
+            return iter([SimpleNamespace(start=0.0, end=0.5, text=Path(audio).stem)]), (
+                SimpleNamespace(language="vi", language_probability=0.9)
+            )
+
+    service = make_service(ReentrantModel())  # type: ignore[arg-type]
+    clock = iter([1.0, 2.0, 2.25, 3.0])
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+
+    result = service.transcribe(outer_audio, 1.0)
+
+    assert [segment.text for segment in result.segments] == ["outer"]
+    assert nested_diagnostics[0] is not None
+    assert nested_diagnostics[0].model_call_seconds == (0.25,)
+    outer_diagnostics = service.last_transcription_diagnostics
+    assert outer_diagnostics is not None
+    assert outer_diagnostics.model_call_seconds == (2.0,)
 
 
 def test_legacy_transcription_reports_progress_only_after_success(tmp_path: Path) -> None:
