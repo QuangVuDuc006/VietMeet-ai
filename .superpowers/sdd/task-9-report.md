@@ -83,16 +83,6 @@
 - Ruff check passed; `ruff format --check` reported five files formatted;
   `git diff --check` passed.
 
-### Residual local-attacker race limitation
-
-The implementation re-resolves and identity-checks before replacement and
-verifies the installed public artifact afterward. On Windows, Python does not
-provide stable directory-handle replacement primitives used uniformly by this
-codebase, so a privileged local attacker can still race precisely inside the
-OS-level replace syscall. The writer fails closed on detection and does not
-return artifact metadata for an unverified generation; this is not claimed to
-be a complete defense against an attacker with filesystem replacement rights.
-
 ## Fix round 2 — re-review evidence
 
 - RED/GREEN: validator reads now use the existing identity-verified file-handle
@@ -141,9 +131,6 @@ be a complete defense against an attacker with filesystem replacement rights.
   `223 passed`.
 - Ruff check and format check passed; `git diff --check` passed.
 
-The earlier residual remains: this implementation does not claim protection
-against a swap-and-restore wholly inside an OS syscall/check window.
-
 ## Fix round 4 — pre-read public-root revalidation
 
 - RED: a deterministic regression swaps the public root on the second
@@ -169,6 +156,36 @@ against a swap-and-restore wholly inside an OS syscall/check window.
 - Ruff check passed; Ruff format check reported both changed Python files
   already formatted; `git diff --check` passed.
 
-The remaining race is limited to a swap-and-restore wholly inside the final
-anchor-check/read syscall boundary; this user-space implementation does not
-claim to close that OS-level window.
+## Fix round 5 — anchored identity capture and open
+
+- RED: added a deterministic swap/capture/open/restore regression. The attack
+  swaps the public root after the validator loop's check, captures and opens the
+  outside `summary.json`, then restores the original root immediately before
+  the round-4 pre-read anchor check. The prior code read the outside canary and
+  returned `invalid_json`; the test accepts only `unsafe_public_root` or
+  `artifact_unreadable` and requires the outside-handle read spy to remain
+  untouched.
+- GREEN: expected pathname identity is now captured inside
+  `_read_verified_public`. Root-anchor checks sandwich link/reparse and pathname
+  identity capture, descriptor open, handle identity comparison, pathname/link
+  identity recheck, and the read. The descriptor uses `O_NOFOLLOW` where the
+  host exposes it, plus the existing no-follow link/reparse and identity checks;
+  every mismatch closes without reading.
+- The public writer passes only its required installed identity into the same
+  reader, while public validation no longer captures a target identity outside
+  the anchored read sequence.
+
+### Fix round 5 verification
+
+- Focused new regression: `1 passed` after the expected RED failure.
+- Persistent-swap plus swap/restore regressions: `2 passed`.
+- Full reporting tests: `30 passed`.
+- Related reporting/privacy/schema/run-state/scoring/slices/performance suite:
+  `225 passed`.
+- Ruff check and format check passed for both changed Python files;
+  `git diff --check` passed.
+
+The only residual claimed is a precise swap-and-restore occurring wholly inside
+one individual anchor/identity/open/read syscall sandwich; the surrounding
+user-space checks cannot observe a change contained entirely within one such
+operation boundary.

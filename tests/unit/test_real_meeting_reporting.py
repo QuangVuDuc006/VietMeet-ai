@@ -524,6 +524,78 @@ def test_public_validator_rechecks_root_anchor_before_reading_opened_file(
     assert str(outside) not in repr(issues)
 
 
+def test_public_validator_rejects_restored_root_before_reading_outside_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break caught: a restored root hides an already-open outside artifact handle."""
+    import builtins
+    import os
+
+    import evaluation.real_meeting.reporting as reporting_module
+
+    root = tmp_path / "public"
+    displaced_root = tmp_path / "public-old"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_public_report(_result(), root)
+    summary = root / "summary.json"
+    outside_summary = outside / "summary.json"
+    outside_summary.write_text(CANARIES[0], encoding="utf-8")
+    outside_identity = reporting_module._public_path_identity(outside_summary)
+    original_is_link = reporting_module._is_link_or_reparse
+    original_open = builtins.open
+    outside_read_calls: list[bool] = []
+    summary_checks = 0
+
+    class OutsideReadSpy:
+        def __init__(self, handle) -> None:
+            self._handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc_info) -> None:
+            self._handle.close()
+
+        def fileno(self) -> int:
+            return self._handle.fileno()
+
+        def read(self) -> bytes:
+            outside_read_calls.append(True)
+            return self._handle.read()
+
+    def swap_capture_then_restore(path: Path) -> bool:
+        nonlocal summary_checks
+        result = original_is_link(path)
+        if path == summary:
+            summary_checks += 1
+            if summary_checks == 2:
+                root.rename(displaced_root)
+                root.symlink_to(outside, target_is_directory=True)
+            elif summary_checks == 3:
+                root.unlink()
+                displaced_root.rename(root)
+        return result
+
+    def track_outside_open(file, mode="r", *args, **kwargs):
+        handle = original_open(file, mode, *args, **kwargs)
+        identity = reporting_module._public_file_identity(os.fstat(handle.fileno()))
+        if identity == outside_identity:
+            return OutsideReadSpy(handle)
+        return handle
+
+    monkeypatch.setattr(reporting_module, "_is_link_or_reparse", swap_capture_then_restore)
+    monkeypatch.setattr(builtins, "open", track_outside_open)
+
+    issues = validate_public_artifacts(root)
+
+    assert outside_read_calls == []
+    assert issues
+    assert {issue.code for issue in issues} <= {"unsafe_public_root", "artifact_unreadable"}
+    assert CANARIES[0] not in repr(issues)
+    assert str(outside) not in repr(issues)
+
+
 def test_public_summary_handles_huge_json_integer_as_schema_error(tmp_path: Path) -> None:
     """Break caught: a 4000-digit JSON integer overflows float conversion in validation."""
     root = tmp_path / "public"

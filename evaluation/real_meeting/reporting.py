@@ -232,7 +232,7 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
             continue
         seen.add(name)
         try:
-            content = _read_verified_public(path, _public_path_identity(path), anchor)
+            content = _read_verified_public(path, anchor)
         except (OSError, RuntimeError, ValueError):
             issues.append(ValidationIssue("artifact_unreadable", name))
             continue
@@ -584,7 +584,7 @@ def _atomic_public_write(root: Path, filename: str, data: bytes) -> bytes:
         replaced = True
         if _public_path_identity(root) != root_identity:
             raise ValueError("public output root changed")
-        written = _read_verified_public(target, temporary_identity, root_anchor)
+        written = _read_verified_public(target, root_anchor, temporary_identity)
         if written != data:
             raise ValueError("public atomic write verification failed")
         return written
@@ -617,17 +617,30 @@ def _safe_public_path_identity(path: Path) -> tuple[object, object] | None:
 
 def _read_verified_public(
     target: Path,
-    expected_identity: tuple[object, object] | None,
     root_anchor: _PublicRootAnchor,
+    required_identity: tuple[object, object] | None = None,
 ) -> bytes:
     try:
-        with open(target, "rb") as handle:
+        if not _verify_public_root_anchor(root_anchor) or _is_link_or_reparse(target):
+            raise ValueError("public atomic write verification failed")
+        expected_identity = _public_path_identity(target)
+        if required_identity is not None and expected_identity != required_identity:
+            raise ValueError("public atomic write verification failed")
+        if not _verify_public_root_anchor(root_anchor):
+            raise ValueError("public atomic write verification failed")
+        if not _verify_public_root_anchor(root_anchor):
+            raise ValueError("public atomic write verification failed")
+        with _open_public_read_no_follow(target) as handle:
+            if not _verify_public_root_anchor(root_anchor):
+                raise ValueError("public atomic write verification failed")
             opened_identity = _public_file_identity(os.fstat(handle.fileno()))
-            if (
-                opened_identity != expected_identity
-                or _public_path_identity(target) != opened_identity
-                or _is_link_or_reparse(target)
-            ):
+            if opened_identity != expected_identity:
+                raise ValueError("public atomic write verification failed")
+            if not _verify_public_root_anchor(root_anchor):
+                raise ValueError("public atomic write verification failed")
+            if _is_link_or_reparse(target) or _public_path_identity(target) != opened_identity:
+                raise ValueError("public atomic write verification failed")
+            if not _verify_public_root_anchor(root_anchor):
                 raise ValueError("public atomic write verification failed")
             if not _verify_public_root_anchor(root_anchor):
                 raise ValueError("public atomic write verification failed")
@@ -639,6 +652,22 @@ def _read_verified_public(
         raise
     except OSError:
         raise ValueError("public atomic write verification failed") from None
+
+
+def _open_public_read_no_follow(target: Path):
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOINHERIT", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    descriptor = os.open(target, flags)
+    try:
+        return open(descriptor, "rb", closefd=True)
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def _walk_public_files(root: Path) -> list[Path]:
