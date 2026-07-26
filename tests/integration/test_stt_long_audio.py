@@ -500,6 +500,30 @@ def test_chunk_calls_use_exact_vad_kwargs(tmp_path: Path) -> None:
     ] * 3
 
 
+def test_chunk_diagnostics_reuse_canonical_plan_and_direct_model_timings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = WindowModel()
+    clock = iter([1.0, 1.1, 2.0, 2.2, 3.0, 3.3])
+    monkeypatch.setattr(whisper_service_module.time, "monotonic", lambda: next(clock))
+    stt = service(model)
+
+    result = stt.transcribe(write_wav(tmp_path / "diagnostics.wav", 1.0), 1.0)
+
+    diagnostics = stt.last_transcription_diagnostics
+    assert diagnostics is not None
+    assert tuple(
+        (window.sequence_number, window.start_seconds, window.end_seconds)
+        for window in diagnostics.chunk_windows
+    ) == ((0, 0.0, 0.4), (1, 0.3, 0.7), (2, 0.6, 1.0))
+    assert diagnostics.model_call_seconds == pytest.approx((0.1, 0.2, 0.3))
+    assert diagnostics.primary_vad_intervals is None
+    assert diagnostics.primary_vad_provenance == "backend_does_not_expose_primary_vad_intervals"
+    assert diagnostics.seam_reconciliation is None
+    assert result.inference_seconds == pytest.approx(sum(diagnostics.model_call_seconds))
+
+
 def test_offsets_are_restored_and_final_segment_is_clamped(tmp_path: Path) -> None:
     outputs = [
         (
@@ -667,6 +691,10 @@ def test_secondary_decode_anchors_whisper_timestamps_after_leading_silence(
     assert observed_vad[0][2] == SAMPLE_RATE
     diagnostics = stt.last_seam_reconciliation_diagnostics
     assert diagnostics is not None
+    snapshot = stt.last_transcription_diagnostics
+    assert snapshot is not None
+    assert snapshot.seam_reconciliation is diagnostics
+    assert len(observed_vad) == 1
     assert diagnostics.final_validation_succeeded is True
     assert len(diagnostics.speech_intervals) == 1
     interval = diagnostics.speech_intervals[0]
@@ -948,6 +976,9 @@ def test_secondary_decode_failure_is_safe_and_is_not_retried(
     assert len(model.calls) == 3
     diagnostics = stt.last_seam_reconciliation_diagnostics
     assert diagnostics is not None
+    snapshot = stt.last_transcription_diagnostics
+    assert snapshot is not None
+    assert snapshot.seam_reconciliation is diagnostics
     assert diagnostics.succeeded is False
     assert diagnostics.failure_reason == "secondary_decode_failed"
     assert len(diagnostics.speech_intervals) == 1

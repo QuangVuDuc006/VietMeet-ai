@@ -9,6 +9,7 @@ import time
 import wave
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, NoReturn, Protocol
@@ -29,6 +30,7 @@ from services.stt.contracts import (
     ChunkTranscriptionResult,
     ChunkTranscriptSegment,
     OwnershipInterval,
+    TranscriptionDiagnostics,
     TranscriptionOutcome,
     VadPolicy,
 )
@@ -278,6 +280,15 @@ class _SeamDecodeAccumulator:
         return self.vad_inference_seconds + self.whisper_inference_seconds
 
 
+@dataclass(slots=True)
+class _TranscriptionEvidence:
+    """Call-local mutable evidence published as an immutable snapshot."""
+
+    chunk_windows: tuple[CanonicalWavWindow, ...] = ()
+    model_call_seconds: list[float] = field(default_factory=list)
+    seam_reconciliation: SeamReconciliationDiagnostics | None = None
+
+
 class WhisperModel(Protocol):
     def transcribe(self, audio: str, **kwargs: object) -> tuple[Iterable[Any], Any]: ...
 
@@ -437,6 +448,11 @@ class SpeechToTextService:
         self._runtime: RuntimeConfiguration | None = None
         self._model_lock = threading.Lock()
         self._last_seam_reconciliation_diagnostics: SeamReconciliationDiagnostics | None = None
+        self._last_transcription_diagnostics: TranscriptionDiagnostics | None = None
+        self._transcription_evidence: ContextVar[_TranscriptionEvidence | None] = ContextVar(
+            "transcription_evidence",
+            default=None,
+        )
 
     @property
     def runtime(self) -> RuntimeConfiguration | None:
@@ -447,6 +463,24 @@ class SpeechToTextService:
         self,
     ) -> SeamReconciliationDiagnostics | None:
         return self._last_seam_reconciliation_diagnostics
+
+    @property
+    def last_transcription_diagnostics(self) -> TranscriptionDiagnostics | None:
+        return self._last_transcription_diagnostics
+
+    def _record_model_call_seconds(self, inference_seconds: float) -> None:
+        evidence = self._transcription_evidence.get()
+        if evidence is not None:
+            evidence.model_call_seconds.append(inference_seconds)
+
+    def _record_seam_reconciliation_diagnostics(
+        self,
+        diagnostics: SeamReconciliationDiagnostics,
+    ) -> None:
+        self._last_seam_reconciliation_diagnostics = diagnostics
+        evidence = self._transcription_evidence.get()
+        if evidence is not None:
+            evidence.seam_reconciliation = diagnostics
 
     def _get_model(self) -> WhisperModel:
         if self._model is not None:
@@ -526,6 +560,7 @@ class SpeechToTextService:
         except Exception as exc:
             raise TranscriptionInferenceError from exc
         inference_seconds = time.monotonic() - started_at
+        self._record_model_call_seconds(inference_seconds)
 
         return RawTranscriptionResult(
             language=getattr(info, "language", self.language),
@@ -543,49 +578,63 @@ class SpeechToTextService:
         on_progress: Callable[[int, int], None] | None = None,
         on_merge_start: Callable[[], None] | None = None,
     ) -> TranscriptionResult:
-        if self.chunk_policy.enabled:
-            return self._transcribe_in_chunks(
-                audio_path,
-                duration_seconds,
-                on_progress=on_progress,
-                on_merge_start=on_merge_start,
-            )
-
-        vad_info: object = MISSING_MODEL_INFO
-        if self.vad_policy.enabled:
-            raw_result, vad_info = self._transcribe_with_vad(
-                audio_path,
-                duration_seconds,
-            )
-        else:
-            raw_result = self.transcribe_for_evaluation(audio_path, duration_seconds)
-
+        self._last_transcription_diagnostics = None
+        self._last_seam_reconciliation_diagnostics = None
+        evidence = _TranscriptionEvidence()
+        evidence_token = self._transcription_evidence.set(evidence)
         try:
-            segments = self._validate_segments(raw_result.segments, duration_seconds)
-        except EmptyTranscriptionError:
-            if not self.vad_policy.enabled:
-                raise
-            result = self._validated_no_speech_result(
-                raw_result,
-                vad_info,
-                duration_seconds,
+            if self.chunk_policy.enabled:
+                return self._transcribe_in_chunks(
+                    audio_path,
+                    duration_seconds,
+                    on_progress=on_progress,
+                    on_merge_start=on_merge_start,
+                )
+
+            vad_info: object = MISSING_MODEL_INFO
+            if self.vad_policy.enabled:
+                raw_result, vad_info = self._transcribe_with_vad(
+                    audio_path,
+                    duration_seconds,
+                )
+            else:
+                raw_result = self.transcribe_for_evaluation(audio_path, duration_seconds)
+
+            try:
+                segments = self._validate_segments(raw_result.segments, duration_seconds)
+            except EmptyTranscriptionError:
+                if not self.vad_policy.enabled:
+                    raise
+                result = self._validated_no_speech_result(
+                    raw_result,
+                    vad_info,
+                    duration_seconds,
+                )
+            else:
+                language = self._validate_language(raw_result.language, duration_seconds)
+                probability = self._optional_probability(
+                    raw_result.language_probability,
+                    duration_seconds,
+                )
+                result = TranscriptionResult(
+                    language=language,
+                    language_probability=probability,
+                    duration_seconds=duration_seconds,
+                    segments=segments,
+                    inference_seconds=raw_result.inference_seconds,
+                )
+            if on_progress is not None:
+                on_progress(1, 1)
+            return result
+        finally:
+            self._last_transcription_diagnostics = TranscriptionDiagnostics(
+                primary_vad_intervals=None,
+                primary_vad_provenance=("backend_does_not_expose_primary_vad_intervals"),
+                chunk_windows=evidence.chunk_windows,
+                model_call_seconds=tuple(evidence.model_call_seconds),
+                seam_reconciliation=evidence.seam_reconciliation,
             )
-        else:
-            language = self._validate_language(raw_result.language, duration_seconds)
-            probability = self._optional_probability(
-                raw_result.language_probability,
-                duration_seconds,
-            )
-            result = TranscriptionResult(
-                language=language,
-                language_probability=probability,
-                duration_seconds=duration_seconds,
-                segments=segments,
-                inference_seconds=raw_result.inference_seconds,
-            )
-        if on_progress is not None:
-            on_progress(1, 1)
-        return result
+            self._transcription_evidence.reset(evidence_token)
 
     def _transcribe_in_chunks(
         self,
@@ -595,7 +644,6 @@ class SpeechToTextService:
         on_progress: Callable[[int, int], None] | None,
         on_merge_start: Callable[[], None] | None,
     ) -> TranscriptionResult:
-        self._last_seam_reconciliation_diagnostics = None
         _retry_pending_temp_directory_cleanup()
         if not math.isfinite(duration_seconds):
             self._reject_result(
@@ -631,6 +679,9 @@ class SpeechToTextService:
                     CANONICAL_WAV_SAMPLE_RATE,
                     self.chunk_policy,
                 )
+                evidence = self._transcription_evidence.get()
+                if evidence is not None:
+                    evidence.chunk_windows = tuple(plan.window for plan in chunk_plans)
             except ValueError as exc:
                 self._log_invalid_result(
                     rule="chunk_plan_invalid",
@@ -905,6 +956,7 @@ class SpeechToTextService:
         except Exception as exc:
             raise TranscriptionInferenceError from exc
         inference_seconds = time.monotonic() - started_at
+        self._record_model_call_seconds(inference_seconds)
         return (
             RawTranscriptionResult(
                 language=MISSING_MODEL_INFO,
@@ -1139,7 +1191,7 @@ class SpeechToTextService:
             succeeded=True,
             failure_reason=None,
         )
-        self._last_seam_reconciliation_diagnostics = diagnostics
+        self._record_seam_reconciliation_diagnostics(diagnostics)
         self._log_seam_reconciliation(diagnostics)
         return reconciled.segments, accumulator.total_inference_seconds
 
@@ -1381,7 +1433,7 @@ class SpeechToTextService:
             succeeded=False,
             failure_reason=failure_reason,
         )
-        self._last_seam_reconciliation_diagnostics = diagnostics
+        self._record_seam_reconciliation_diagnostics(diagnostics)
         self._log_seam_reconciliation(diagnostics)
 
     @staticmethod
@@ -1522,6 +1574,7 @@ class SpeechToTextService:
         except Exception as exc:
             raise TranscriptionInferenceError from exc
         inference_seconds = time.monotonic() - started_at
+        self._record_model_call_seconds(inference_seconds)
 
         return (
             RawTranscriptionResult(
