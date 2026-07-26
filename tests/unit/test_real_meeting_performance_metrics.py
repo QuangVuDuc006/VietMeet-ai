@@ -18,6 +18,11 @@ from evaluation.real_meeting.performance_metrics import (
     compare_prediction_hashes,
     summarize_performance,
 )
+from services.stt.contracts import (
+    FinalTranscriptionResult,
+    TranscriptionOutcome,
+    TranscriptSegment,
+)
 
 
 class _MemoryInfo:
@@ -354,6 +359,99 @@ def _prediction_payload() -> dict[str, object]:
             },
         ],
     }
+
+
+def _production_result(
+    *,
+    inference_seconds: float = 1.0,
+    segments: tuple[TranscriptSegment, ...] | None = None,
+) -> FinalTranscriptionResult:
+    if segments is None:
+        segments = (
+            TranscriptSegment(
+                sequence_number=0,
+                start_time=0.0,
+                end_time=0.5,
+                text="xin chao",
+                confidence=0.8,
+            ),
+            TranscriptSegment(
+                sequence_number=1,
+                start_time=0.5,
+                end_time=1.0,
+                text="viet nam",
+                confidence=0.7,
+            ),
+        )
+    return FinalTranscriptionResult(
+        outcome=TranscriptionOutcome.TRANSCRIBED,
+        language="vi",
+        language_probability=0.9,
+        duration_seconds=10.0,
+        segments=segments,
+        inference_seconds=inference_seconds,
+    )
+
+
+def test_prediction_digest_accepts_real_production_result_and_ignores_inference_time() -> None:
+    runs = tuple(
+        PredictionDigest.from_prediction(
+            repetition,
+            _production_result(inference_seconds=inference_seconds),
+        )
+        for repetition, inference_seconds in enumerate((1.0, 99.0, 0.0))
+    )
+
+    report = compare_prediction_hashes(runs)
+
+    assert report.deterministic is True
+    assert report.mismatched_repetitions == ()
+
+
+@pytest.mark.parametrize(
+    "segments",
+    (
+        (
+            TranscriptSegment(0, 0.0, 0.5, "noi dung khac", 0.8),
+            TranscriptSegment(1, 0.5, 1.0, "viet nam", 0.7),
+        ),
+        (
+            TranscriptSegment(0, 0.1, 0.5, "xin chao", 0.8),
+            TranscriptSegment(1, 0.5, 1.0, "viet nam", 0.7),
+        ),
+        (
+            TranscriptSegment(1, 0.5, 1.0, "viet nam", 0.7),
+            TranscriptSegment(0, 0.0, 0.5, "xin chao", 0.8),
+        ),
+    ),
+)
+def test_production_result_digest_preserves_text_timestamps_and_order(
+    segments: tuple[TranscriptSegment, ...],
+) -> None:
+    runs = (
+        PredictionDigest.from_prediction(0, _production_result()),
+        PredictionDigest.from_prediction(1, _production_result(segments=segments)),
+        PredictionDigest.from_prediction(2, _production_result()),
+    )
+
+    assert compare_prediction_hashes(runs).mismatched_repetitions == (1,)
+
+
+def test_prediction_digest_accepts_real_no_speech_result_and_rejects_duck_types() -> None:
+    no_speech = FinalTranscriptionResult(
+        outcome=TranscriptionOutcome.NO_SPEECH,
+        language=None,
+        language_probability=None,
+        duration_seconds=10.0,
+        segments=(),
+        inference_seconds=1.0,
+    )
+
+    digest = PredictionDigest.from_prediction(0, no_speech)
+
+    assert len(digest.canonical_hash) == 64
+    with pytest.raises(ValueError):
+        PredictionDigest.from_prediction(0, object())  # type: ignore[arg-type]
 
 
 def test_prediction_digest_uses_strict_allowlist_and_ignores_unknown_execution_metadata() -> None:

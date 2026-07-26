@@ -15,6 +15,7 @@ from types import ModuleType
 from typing import Protocol
 
 from evaluation.real_meeting.hashing import canonical_json_bytes
+from services.stt.contracts import FinalTranscriptionResult
 
 _NVML_OPTIONAL_EXTRA = "benchmark-gpu"
 
@@ -296,6 +297,26 @@ class CanonicalPrediction:
             segments=segments,
         )
 
+    @classmethod
+    def from_transcription_result(cls, value: FinalTranscriptionResult) -> CanonicalPrediction:
+        if not isinstance(value, FinalTranscriptionResult):
+            raise ValueError("value must be a FinalTranscriptionResult")
+        return cls(
+            outcome=value.outcome.value,
+            language=value.language,
+            language_probability=value.language_probability,
+            segments=tuple(
+                CanonicalPredictionSegment(
+                    sequence_number=segment.sequence_number,
+                    text=segment.text,
+                    start_time=segment.start_time,
+                    end_time=segment.end_time,
+                    confidence=segment.confidence,
+                )
+                for segment in value.segments
+            ),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class PredictionDigest:
@@ -320,13 +341,18 @@ class PredictionDigest:
     def from_prediction(
         cls,
         repetition: int,
-        prediction: CanonicalPrediction | Mapping[str, object],
+        prediction: CanonicalPrediction | FinalTranscriptionResult | Mapping[str, object],
     ) -> PredictionDigest:
-        canonical = (
-            prediction
-            if isinstance(prediction, CanonicalPrediction)
-            else CanonicalPrediction.from_mapping(prediction)
-        )
+        if isinstance(prediction, CanonicalPrediction):
+            canonical = prediction
+        elif isinstance(prediction, FinalTranscriptionResult):
+            canonical = CanonicalPrediction.from_transcription_result(prediction)
+        elif isinstance(prediction, Mapping):
+            canonical = CanonicalPrediction.from_mapping(prediction)
+        else:
+            raise ValueError(
+                "prediction must be CanonicalPrediction, FinalTranscriptionResult, or a mapping"
+            )
         try:
             payload = canonical_json_bytes(canonical)
         except (TypeError, ValueError) as error:

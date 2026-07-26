@@ -199,3 +199,66 @@ Final fresh verification after report wording and metadata-mutation coverage: fo
 `33 passed in 0.16s`; related real-meeting exit 0, `436 passed in 17.05s`; Ruff check reported
 `All checks passed!`; Ruff format check reported `2 files already formatted`; and
 `git diff --check` reported no whitespace error (only the repository's LF-to-CRLF warning).
+
+## Controller Fix Round 2 — direct production-result projection
+
+QA found one remaining Important integration defect in commit `8685ce3`:
+`PredictionDigest.from_prediction` accepted the local typed projection or a mapping, but rejected
+the actual `services.stt.contracts.FinalTranscriptionResult` that Task 10 will receive. The deferred
+resource-dataclass invariant finding was intentionally not changed in this round.
+
+### RED evidence
+
+The tests first constructed real `FinalTranscriptionResult`, `TranscriptSegment`, and
+`TranscriptionOutcome` values. Command:
+
+```powershell
+pytest -q tests/unit/test_real_meeting_performance_metrics.py
+```
+
+Result: exit 1, `5 failed, 33 passed in 0.49s`. Every failure stopped at the same missing boundary:
+the real production result was sent to `CanonicalPrediction.from_mapping` and rejected with
+`ValueError: prediction must be an object`. The five cases covered inference-time invariance, text
+mutation, timestamp mutation, segment-order mutation, and a real `NO_SPEECH` result.
+
+### Minimal fix
+
+- The performance module imports the dependency-light production contract directly. Import-order
+  smoke tests loaded performance then contracts, and contracts then performance; both exited 0,
+  confirming there is no import cycle.
+- `CanonicalPrediction.from_transcription_result` accepts exactly `FinalTranscriptionResult` and
+  allowlists only outcome enum value, language, language probability, and the ordered production
+  segments' sequence number, timestamps, text, and confidence.
+- Duration and inference seconds never enter the canonical projection. Arbitrary duck-typed objects
+  remain rejected. Enum outcomes are projected through `.value`, and a real `NO_SPEECH` result with
+  empty segments preserves the production contract.
+
+### GREEN and regressions
+
+Focused command:
+
+```powershell
+pytest -q tests/unit/test_real_meeting_performance_metrics.py
+```
+
+Result: exit 0, `38 passed in 0.12s`.
+
+Related evaluation and STT contract consumers:
+
+```powershell
+$realMeetingTests = Get-ChildItem 'tests/unit' -Filter 'test_real_meeting_*.py' |
+    ForEach-Object { $_.FullName }
+pytest -q @realMeetingTests tests/unit/test_stt_chunking.py tests/unit/test_whisper_service.py
+```
+
+Result: exit 0, `611 passed in 23.28s`.
+
+### Claim boundary
+
+All test results and transcript objects are synthetic. This round verifies a typed integration
+boundary only; it does not report or imply real-meeting performance or determinism results.
+
+Final fresh verification after formatting and report update: focused exit 0, `38 passed in 0.23s`;
+related exit 0, `611 passed in 27.20s`; Ruff check reported `All checks passed!`; Ruff format check
+reported `2 files already formatted`; and `git diff --check` reported no whitespace error (only the
+repository's LF-to-CRLF warning).
