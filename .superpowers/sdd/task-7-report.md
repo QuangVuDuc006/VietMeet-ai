@@ -96,3 +96,75 @@ must therefore remain `not_available: backend_does_not_expose_primary_vad_interv
 production calls until the separate diagnostics integration contract supplies direct evidence.
 Duplicate/omission events describe deterministic edit-alignment events, not a semantic phrase
 detector. No real VAD, timestamp, seam, WER, or hourly-rate claim is made by this task.
+
+## Fix round 1 â€” QA review findings
+
+### Root cause and contract correction
+
+The timestamp adapter removed the validator's synthetic empty-segment error for a valid empty
+`NO_SPEECH` result, but it did not enforce the reciprocal production invariant that `NO_SPEECH`
+must not carry segments. It also exposed the raw requested alignment length as both count and
+coverage even when a prediction boundary could not be used, while boundary statistics silently
+skipped only non-integer boundaries. Finally, `TimestampBoundary` allowed a zero-duration
+reference interval because its order check was non-strict.
+
+The minimal correction adds the structured error code
+`no_speech_requires_empty_segments`, requires `end_ms > start_ms`, and defines aligned count and
+coverage from only the explicit pairs whose prediction has no start/end validation error and
+therefore actually contributes its two boundary errors. Invalid-only alignment now reports zero
+count/coverage and `None` boundary statistics; mixed alignment reports the valid fraction and
+statistics from that valid subset.
+
+### RED evidence
+
+The QA regression tests were added before changing production code, then run with:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py -q
+```
+
+Exact result: exit 1, `4 failed, 50 passed in 0.63s`. The four expected failures were:
+
+- `test_no_speech_with_predictions_reports_contract_validation_error`: validation errors were
+  empty instead of containing the contract issue.
+- `test_invalid_aligned_prediction_is_excluded_from_boundary_coverage`: aligned count was 1
+  instead of 0.
+- `test_only_valid_aligned_predictions_contribute_to_boundary_metrics`: aligned count was 2
+  instead of 1.
+- The equal-bound parameter of
+  `test_timestamp_boundary_requires_positive_duration_and_nonnegative_ordered_bounds` did not
+  raise `ValueError`.
+
+The new VAD denominator/all-unscorable convention tests and the seam global-alignment pooling
+test passed on this RED run; they close missing characterization coverage for already-correct
+behavior and require no production change.
+
+### GREEN and regression evidence
+
+Focused tests after the minimal timestamp correction:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py -q
+```
+
+Exact result: exit 0, `54 passed in 0.17s`.
+
+Focused tests plus existing timestamp/chunking and Task 6 metric regressions:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py tests\unit\test_evaluation_timestamps.py tests\unit\test_stt_chunking.py tests\unit\test_evaluation_metrics.py tests\unit\test_real_meeting_scoring.py tests\unit\test_real_meeting_bootstrap.py tests\unit\test_real_meeting_slices.py -q
+```
+
+Exact result: exit 0, `223 passed in 1.15s`.
+
+Quality gates over the exact six owned Python files and repository diff:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m ruff check evaluation\real_meeting\vad_metrics.py evaluation\real_meeting\timestamp_metrics.py evaluation\real_meeting\seam_metrics.py tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py
+..\..\.venv\Scripts\python.exe -m ruff format --check evaluation\real_meeting\vad_metrics.py evaluation\real_meeting\timestamp_metrics.py evaluation\real_meeting\seam_metrics.py tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py
+git diff --check
+```
+
+Exact results: Ruff check exit 0 with `All checks passed!`; Ruff format check exit 0 with
+`6 files already formatted`; diff check exit 0 with no whitespace errors. All fixtures remain
+synthetic and no real meeting data was used.

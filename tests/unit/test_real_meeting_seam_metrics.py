@@ -1,3 +1,4 @@
+import jiwer
 import pytest
 
 from evaluation.real_meeting.seam_metrics import (
@@ -48,7 +49,7 @@ def test_seam_metrics_pool_edit_counts_and_detect_duplicate_and_omission_sequenc
         _token("d", 200_000),
     )
     hypothesis = (
-        _token("a", 10_000),
+        _token("wrong", 10_000),
         _token("b", 95_000),
         _token("b", 95_500),
         _token("c", 96_000),
@@ -67,7 +68,30 @@ def test_seam_metrics_pool_edit_counts_and_detect_duplicate_and_omission_sequenc
         "hypothesis_units": 4,
         "error_rate": 0.5,
     }
-    assert metrics.outside.error_rate == 0.0
+    assert metrics.outside.as_dict() == {
+        "hits": 1,
+        "substitutions": 1,
+        "deletions": 0,
+        "insertions": 0,
+        "reference_units": 2,
+        "hypothesis_units": 2,
+        "error_rate": 0.5,
+    }
+    global_alignment = jiwer.process_words(
+        " ".join(token.token for token in reference),
+        " ".join(token.token for token in hypothesis),
+    )
+    assert (
+        metrics.inside.hits + metrics.outside.hits,
+        metrics.inside.substitutions + metrics.outside.substitutions,
+        metrics.inside.deletions + metrics.outside.deletions,
+        metrics.inside.insertions + metrics.outside.insertions,
+    ) == (
+        global_alignment.hits,
+        global_alignment.substitutions,
+        global_alignment.deletions,
+        global_alignment.insertions,
+    )
     assert metrics.duplicate_reference_sequences == (("b",),)
     assert metrics.omitted_reference_sequences == (("y",),)
     assert metrics.duplicate_event_count == 1

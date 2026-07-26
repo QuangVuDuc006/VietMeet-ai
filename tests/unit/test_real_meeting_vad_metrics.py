@@ -63,6 +63,54 @@ def test_vad_metrics_distinguish_correct_and_false_no_speech() -> None:
     assert false.speech_miss_ms == 1_000
 
 
+def test_vad_zero_reference_speech_uses_zero_miss_rate_convention() -> None:
+    metrics = calculate_vad_metrics(
+        reference=(),
+        predicted=(TimeInterval(500, 1_500),),
+        transcripts=(),
+        duration_ms=2_000,
+        outcome=TranscriptionOutcome.TRANSCRIBED,
+    )
+
+    assert metrics.reference_speech_ms == 0
+    assert metrics.speech_miss_ms == 0
+    assert metrics.speech_miss_rate == 0.0
+
+
+def test_vad_zero_verified_silence_uses_zero_intrusion_rate_convention() -> None:
+    metrics = calculate_vad_metrics(
+        reference=(TimeInterval(0, 2_000),),
+        predicted=(TimeInterval(0, 2_000),),
+        transcripts=(),
+        duration_ms=2_000,
+        outcome=TranscriptionOutcome.TRANSCRIBED,
+    )
+
+    assert metrics.silence_intrusion_ms == 0
+    assert metrics.silence_intrusion_rate == 0.0
+
+
+def test_vad_all_unscorable_audio_is_deterministic_without_division_by_zero() -> None:
+    metrics = calculate_vad_metrics(
+        reference=(TimeInterval(0, 2_000),),
+        predicted=(TimeInterval(0, 2_000),),
+        transcripts=(),
+        duration_ms=2_000,
+        outcome=TranscriptionOutcome.NO_SPEECH,
+        unscorable=(TimeInterval(0, 2_000),),
+    )
+
+    assert metrics.scorable_duration_ms == 0
+    assert metrics.reference_speech_ms == 0
+    assert metrics.predicted_speech_ms == 0
+    assert metrics.speech_miss_ms == 0
+    assert metrics.silence_intrusion_ms == 0
+    assert metrics.speech_miss_rate == 0.0
+    assert metrics.silence_intrusion_rate == 0.0
+    assert metrics.correct_no_speech is True
+    assert metrics.false_no_speech is False
+
+
 @pytest.mark.parametrize(
     "constructor",
     [

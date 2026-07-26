@@ -18,7 +18,7 @@ class TimestampBoundary:
     def __post_init__(self) -> None:
         if type(self.start_ms) is not int or type(self.end_ms) is not int:
             raise TypeError("timestamp boundaries must be integer milliseconds")
-        if self.start_ms < 0 or self.end_ms < self.start_ms:
+        if self.start_ms < 0 or self.end_ms <= self.start_ms:
             raise ValueError("timestamp boundaries must be ordered and nonnegative")
 
 
@@ -160,17 +160,34 @@ def calculate_timestamp_metrics(
         checked_duration / 1_000,
         duration_tolerance_seconds=0.0,
     )
-    if outcome is TranscriptionOutcome.NO_SPEECH and not predictions:
-        validation.errors[:] = [
-            issue for issue in validation.errors if issue.code != "empty_segment"
-        ]
     validation.errors[:0] = strict_errors
+    if outcome is TranscriptionOutcome.NO_SPEECH:
+        if predictions:
+            validation.errors.append(
+                TimestampIssue(
+                    "no_speech_requires_empty_segments",
+                    "error",
+                    0,
+                    "outcome",
+                    outcome.value,
+                )
+            )
+        else:
+            validation.errors[:] = [
+                issue for issue in validation.errors if issue.code != "empty_segment"
+            ]
     _validate_alignment(alignment, len(reference), len(predictions))
 
+    invalid_boundary_indices = {
+        issue.segment_index
+        for issue in validation.errors
+        if issue.field in {"start", "end", "start_ms", "end_ms"}
+    }
     errors: list[int] = []
+    aligned_segment_count = 0
     for pair in alignment:
         prediction = prediction_boundaries[pair.prediction_index]
-        if prediction is None:
+        if prediction is None or pair.prediction_index in invalid_boundary_indices:
             continue
         target = reference[pair.reference_index]
         errors.extend(
@@ -179,12 +196,13 @@ def calculate_timestamp_metrics(
                 abs(target.end_ms - prediction[1]),
             )
         )
-    coverage = len(alignment) / len(reference) if reference else 1.0
+        aligned_segment_count += 1
+    coverage = aligned_segment_count / len(reference) if reference else 1.0
     return TimestampMetrics(
         validation=validation,
         reference_segment_count=len(reference),
         prediction_segment_count=len(predictions),
-        aligned_segment_count=len(alignment),
+        aligned_segment_count=aligned_segment_count,
         alignment_coverage=coverage,
         boundary_mae_ms=(sum(errors) / len(errors) if errors else None),
         boundary_median_ms=(_percentile(errors, 0.5) if errors else None),
