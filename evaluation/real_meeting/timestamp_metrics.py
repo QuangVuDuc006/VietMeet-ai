@@ -89,6 +89,16 @@ def _adapt_predictions(
                     )
             boundaries.append(None)
         else:
+            if raw_end == raw_start:
+                strict_errors.append(
+                    TimestampIssue(
+                        "end_not_after_start",
+                        "error",
+                        index,
+                        "end_ms",
+                        raw_end,
+                    )
+                )
             boundaries.append((raw_start, raw_end))
         adapted.append(
             {

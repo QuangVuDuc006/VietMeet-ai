@@ -161,6 +161,30 @@ def test_invalid_aligned_prediction_is_excluded_from_boundary_coverage() -> None
     assert metrics.boundary_p95_ms is None
 
 
+def test_zero_duration_aligned_prediction_is_invalid_and_excluded_from_statistics() -> None:
+    metrics = calculate_timestamp_metrics(
+        reference=(TimestampBoundary(100, 200),),
+        predictions=(_prediction(0, 100, 100),),
+        duration_ms=1_000,
+        alignment=(SegmentAlignment(0, 0),),
+    )
+
+    assert [issue.as_dict() for issue in metrics.validation.errors] == [
+        {
+            "code": "end_not_after_start",
+            "severity": "error",
+            "segment_index": 0,
+            "field": "end_ms",
+            "observed_value": 100,
+        }
+    ]
+    assert metrics.aligned_segment_count == 0
+    assert metrics.alignment_coverage == 0.0
+    assert metrics.boundary_mae_ms is None
+    assert metrics.boundary_median_ms is None
+    assert metrics.boundary_p95_ms is None
+
+
 def test_only_valid_aligned_predictions_contribute_to_boundary_metrics() -> None:
     metrics = calculate_timestamp_metrics(
         reference=(TimestampBoundary(0, 100), TimestampBoundary(200, 300)),

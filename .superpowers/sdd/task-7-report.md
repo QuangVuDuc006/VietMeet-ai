@@ -168,3 +168,58 @@ git diff --check
 Exact results: Ruff check exit 0 with `All checks passed!`; Ruff format check exit 0 with
 `6 files already formatted`; diff check exit 0 with no whitespace errors. All fixtures remain
 synthetic and no real meeting data was used.
+
+## Fix round 2 - architect review finding
+
+### Root cause and RED evidence
+
+`_adapt_predictions()` treated every pair of integer millisecond boundaries as a usable tuple,
+while the shared timestamp validator reports `end_before_start` only for `end < start`. An
+integer prediction with equal start and end therefore had no structured error and contributed to
+aligned count, coverage, and boundary statistics despite having zero duration.
+
+The regression was added before production code and run with:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_timestamp_metrics.py -q
+```
+
+Exact RED result: exit 1, `1 failed, 24 passed in 0.19s`. The new
+`test_zero_duration_aligned_prediction_is_invalid_and_excluded_from_statistics` failed because
+`validation.errors` was empty instead of containing `end_not_after_start`.
+
+### Minimal correction and GREEN evidence
+
+The adapter now emits one stable `end_not_after_start` error on `end_ms` when strict integer
+boundaries are equal. Reversed integer boundaries continue to emit only the validator's existing
+`end_before_start` error, avoiding duplicate or conflicting issues. Because the usable-alignment
+filter already excludes start/end errors, the equality issue also removes the pair from aligned
+count, coverage, and all boundary statistics without another scoring branch.
+
+Focused GREEN command:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_timestamp_metrics.py -q
+```
+
+Exact result: exit 0, `25 passed in 0.08s`.
+
+Task 7 suites plus related timestamp/chunking and metric regressions:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m pytest tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py tests\unit\test_evaluation_timestamps.py tests\unit\test_stt_chunking.py tests\unit\test_evaluation_metrics.py tests\unit\test_real_meeting_scoring.py tests\unit\test_real_meeting_bootstrap.py tests\unit\test_real_meeting_slices.py -q
+```
+
+Exact result: exit 0, `224 passed in 1.14s`.
+
+Quality gates:
+
+```powershell
+..\..\.venv\Scripts\python.exe -m ruff check evaluation\real_meeting\vad_metrics.py evaluation\real_meeting\timestamp_metrics.py evaluation\real_meeting\seam_metrics.py tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py
+..\..\.venv\Scripts\python.exe -m ruff format --check evaluation\real_meeting\vad_metrics.py evaluation\real_meeting\timestamp_metrics.py evaluation\real_meeting\seam_metrics.py tests\unit\test_real_meeting_vad_metrics.py tests\unit\test_real_meeting_timestamp_metrics.py tests\unit\test_real_meeting_seam_metrics.py
+git diff --check
+```
+
+Exact results: Ruff check exit 0 with `All checks passed!`; Ruff format check exit 0 with
+`6 files already formatted`; diff check exit 0 with no whitespace errors. The added fixture is
+synthetic.
