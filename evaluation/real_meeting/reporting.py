@@ -139,6 +139,14 @@ class ValidationIssue:
             raise ValueError("validation issue artifact is unsafe")
 
 
+@dataclass(frozen=True, slots=True)
+class _PublicRootAnchor:
+    """No-follow identities for the lexical public root and its extant ancestors."""
+
+    root: Path
+    identities: tuple[tuple[Path, tuple[object, object]], ...]
+
+
 def write_private_report(
     result: BenchmarkResult, location: ValidatedPrivateLocation, output_path: PurePosixPath
 ) -> tuple[ArtifactRecord, ...]:
@@ -190,16 +198,23 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
     """Validate the exact public allowlist without returning file contents or paths."""
 
     try:
-        root = _existing_public_root(output_root)
+        anchor = _existing_public_root(output_root)
     except (TypeError, ValueError, OSError):
         return (ValidationIssue("public_root_unavailable"),)
+    if not _verify_public_root_anchor(anchor):
+        return (ValidationIssue("unsafe_public_root"),)
+    root = anchor.root
     issues: list[ValidationIssue] = []
     seen: set[str] = set()
     try:
         paths = _walk_public_files(root)
     except (OSError, RuntimeError, ValueError):
         return (ValidationIssue("artifact_scan_failed"),)
+    if not _verify_public_root_anchor(anchor):
+        return (ValidationIssue("unsafe_public_root"),)
     for path in paths:
+        if not _verify_public_root_anchor(anchor):
+            return (ValidationIssue("unsafe_public_root"),)
         try:
             relative = path.relative_to(root)
             name = relative.as_posix()
@@ -221,12 +236,16 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
         except (OSError, RuntimeError, ValueError):
             issues.append(ValidationIssue("artifact_unreadable", name))
             continue
+        if not _verify_public_root_anchor(anchor):
+            return (ValidationIssue("unsafe_public_root"),)
         if name == "summary.json":
             issues.extend(_validate_summary(content))
         elif name == "slices.csv":
             issues.extend(_validate_slices(content))
         else:
             issues.extend(_validate_markdown(content))
+    if not _verify_public_root_anchor(anchor):
+        return (ValidationIssue("unsafe_public_root"),)
     for name in sorted(_PUBLIC_FILES - seen):
         issues.append(ValidationIssue("missing_artifact", name))
     return tuple(issues)
@@ -495,13 +514,39 @@ def _prepare_public_root(output_root: Path) -> Path:
     return output_root.resolve(strict=True)
 
 
-def _existing_public_root(output_root: Path) -> Path:
+def _existing_public_root(output_root: Path) -> _PublicRootAnchor:
     if not isinstance(output_root, Path):
         raise ValueError("public root unavailable")
-    _assert_no_public_links(output_root)
-    if not output_root.is_dir() or _is_link_or_reparse(output_root):
+    absolute = output_root.absolute()
+    anchor = _capture_public_root_anchor(absolute)
+    if not absolute.is_dir():
         raise ValueError("public root unavailable")
-    return output_root.resolve(strict=True)
+    return anchor
+
+
+def _capture_public_root_anchor(root: Path) -> _PublicRootAnchor:
+    identities: list[tuple[Path, tuple[object, object]]] = []
+    for component in [*reversed(root.parents), root]:
+        try:
+            identity = _public_path_identity(component)
+            if _is_link_or_reparse(component):
+                raise ValueError("public root contains a link")
+        except OSError:
+            raise ValueError("public root unavailable") from None
+        identities.append((component, identity))
+    return _PublicRootAnchor(root=root, identities=tuple(identities))
+
+
+def _verify_public_root_anchor(anchor: _PublicRootAnchor) -> bool:
+    try:
+        for component, expected_identity in anchor.identities:
+            if _public_path_identity(component) != expected_identity or _is_link_or_reparse(
+                component
+            ):
+                return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
 
 
 def _assert_no_public_links(path: Path) -> None:

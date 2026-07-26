@@ -396,6 +396,68 @@ def test_public_validator_contains_directory_scan_races(
     assert canary not in repr(issues)
 
 
+def test_public_validator_rejects_root_symlink_swap_after_initial_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break caught: validator follows an outside tree after its root is swapped."""
+    import evaluation.real_meeting.reporting as reporting_module
+
+    root = tmp_path / "public"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_public_report(_result(), root)
+    (outside / "summary.json").write_text(
+        '{"private":"TRANSCRIPT_CANARY: chim én đọc bí mật"}', encoding="utf-8"
+    )
+    original_walk = reporting_module._walk_public_files
+
+    def swap_then_walk(path: Path):
+        root.rename(tmp_path / "public_old")
+        root.symlink_to(outside, target_is_directory=True)
+        return original_walk(path)
+
+    monkeypatch.setattr(reporting_module, "_walk_public_files", swap_then_walk)
+
+    issues = validate_public_artifacts(root)
+
+    assert [issue.code for issue in issues] == ["unsafe_public_root"]
+    assert all(CANARIES[0] not in repr(issue) for issue in issues)
+
+
+def test_public_validator_rejects_ancestor_symlink_swap_after_initial_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break caught: validator follows an outside tree when an owned ancestor is swapped."""
+    import evaluation.real_meeting.reporting as reporting_module
+
+    parent = tmp_path / "anchor-parent"
+    parent.mkdir()
+    root = parent / "public"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_public_report(_result(), root)
+    (outside / "public").mkdir()
+    (outside / "public" / "summary.json").write_text(
+        '{"private":"TRANSCRIPT_CANARY: chim én đọc bí mật"}', encoding="utf-8"
+    )
+    original_walk = reporting_module._walk_public_files
+
+    def swap_then_walk(path: Path):
+        parent.rename(tmp_path / "anchor-parent-old")
+        parent.symlink_to(outside, target_is_directory=True)
+        return original_walk(path)
+
+    monkeypatch.setattr(reporting_module, "_walk_public_files", swap_then_walk)
+
+    try:
+        issues = validate_public_artifacts(root)
+    except OSError as error:
+        pytest.skip(f"host cannot create an ancestor directory link: {error}")
+
+    assert [issue.code for issue in issues] == ["unsafe_public_root"]
+    assert all(CANARIES[0] not in repr(issue) for issue in issues)
+
+
 def test_public_summary_handles_huge_json_integer_as_schema_error(tmp_path: Path) -> None:
     """Break caught: a 4000-digit JSON integer overflows float conversion in validation."""
     root = tmp_path / "public"

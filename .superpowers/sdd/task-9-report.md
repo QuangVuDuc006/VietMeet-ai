@@ -119,3 +119,27 @@ be a complete defense against an attacker with filesystem replacement rights.
   `221 passed`.
 - Ruff check passed; `ruff format --check` reported three files formatted;
   `git diff --check` passed.
+
+## Fix round 3 — public-root anchoring evidence
+
+- RED/GREEN: added a deterministic root-to-symlink swap after initial root
+  validation and before traversal. The former validator followed the outside
+  tree; the anchored validator returns only `unsafe_public_root` and exposes no
+  canary.
+- RED/GREEN: repeated the attack by replacing an owned ancestor with a
+  directory symlink. The anchor captures lexical absolute root and no-follow
+  identities for root plus the existing ancestor chain, and rechecks them
+  before/after traversal and before/after every verified artifact read.
+- Root identity/link/reparse errors now produce `unsafe_public_root`; traversal
+  faults retain the separate `artifact_scan_failed` safe code. Artifact handle
+  identity checks remain in place.
+
+### Fix round 3 verification
+
+- Focused reporting and run-state tests: `77 passed`.
+- Related reporting/privacy/schema/run-state/scoring/slices/performance suite:
+  `223 passed`.
+- Ruff check and format check passed; `git diff --check` passed.
+
+The earlier residual remains: this implementation does not claim protection
+against a swap-and-restore wholly inside an OS syscall/check window.
