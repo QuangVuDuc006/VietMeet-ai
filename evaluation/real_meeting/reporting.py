@@ -47,6 +47,14 @@ _SLICE_COLUMNS = (
     "preliminary",
     *_METRIC_NAMES,
 )
+_VRAM_UNAVAILABLE_CODES = frozenset(
+    {
+        "optional_dependency_unavailable",
+        "collector_initialization_failed",
+        "collector_sampling_failed",
+        "collector_shutdown_failed",
+    }
+)
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 _PRIVATE_FIELD_MARKERS = frozenset(
     {
@@ -103,6 +111,18 @@ class BenchmarkResult:
         if not isinstance(self.private_meeting_material, Mapping):
             raise TypeError("private_meeting_material must be a mapping")
         _json_safe(self.private_meeting_material)
+        frozen = self.accuracy_summary.frozen_failures
+        if self.run_record.status == RunState.COMPLETED_WITH_FAILURES.value:
+            if frozen < 1 or self.accuracy_summary.headline_metrics is not None:
+                raise ValueError(
+                    "frozen failures require null headlines and failed completion status"
+                )
+        elif self.run_record.status == RunState.COMPLETED.value:
+            if frozen != 0 or self.accuracy_summary.headline_metrics is None:
+                raise ValueError("frozen failures require completed_with_failures status")
+        elif frozen:
+            raise ValueError("frozen failures require completed_with_failures status")
+        _validate_resource_summary(self.resource_summary)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,17 +164,25 @@ def write_public_report(result: BenchmarkResult, output_root: Path) -> tuple[Art
     """Write a confined, atomically replaced aggregate-only public report."""
 
     _require_result(result)
-    root = _prepare_public_root(output_root)
     summary = _public_summary(result)
     files = {
         "summary.json": _json_bytes(summary),
         "slices.csv": _csv_bytes(_public_slice_rows(result.slice_reports)),
         "report.md": _markdown_bytes(summary),
     }
+    if any(
+        (
+            _validate_summary(files["summary.json"]),
+            _validate_slices(files["slices.csv"]),
+            _validate_markdown(files["report.md"]),
+        )
+    ):
+        raise ValueError("public report projection is invalid")
+    root = _prepare_public_root(output_root)
     records: list[ArtifactRecord] = []
     for filename, data in files.items():
-        _atomic_public_write(root, filename, data)
-        records.append(_artifact(PurePosixPath(filename), data, "public"))
+        written = _atomic_public_write(root, filename, data)
+        records.append(_artifact(PurePosixPath(filename), written, "public"))
     return tuple(records)
 
 
@@ -230,6 +258,9 @@ def _private_projection(result: BenchmarkResult) -> dict[str, object]:
         "schema_version": "real-meeting-private-report-v1",
         "run": result.run_record.model_dump(mode="json"),
         "accuracy": _private_accuracy(result.accuracy_summary),
+        "slices": [_private_slice(item) for item in result.slice_reports],
+        "performance": _private_performance(result.performance_summary),
+        "resource": _private_resource(result.resource_summary),
         "private_meeting_material": _json_safe(result.private_meeting_material),
     }
 
@@ -239,6 +270,13 @@ def _private_accuracy(summary: AccuracySummary) -> dict[str, object]:
         "meeting_count": summary.meeting_count,
         "frozen_failures": summary.frozen_failures,
         "headline_metrics": _rates_or_none(summary.headline_metrics),
+        "meeting_macro": _rates_or_none(summary.meeting_macro),
+        "meeting_median": _rates_or_none(summary.meeting_median),
+        "meeting_worst": _rates_or_none(summary.meeting_worst),
+        "normalized_words": summary.normalized_words.as_dict(),
+        "normalized_characters": summary.normalized_characters.as_dict(),
+        "semantic_normalized_words": summary.semantic_normalized_words.as_dict(),
+        "semantic_normalized_characters": summary.semantic_normalized_characters.as_dict(),
         "error_analysis": {
             "top_substitutions": [
                 {"reference": item.reference, "hypothesis": item.hypothesis, "count": item.count}
@@ -248,8 +286,68 @@ def _private_accuracy(summary: AccuracySummary) -> dict[str, object]:
                 {"token": item.token, "count": item.count}
                 for item in summary.error_analysis.top_deletions
             ],
+            "repeated_hallucinated_sequences": [
+                {"tokens": list(item.tokens), "count": item.count}
+                for item in summary.error_analysis.repeated_hallucinated_sequences
+            ],
+            "empty_transcript_count": summary.error_analysis.empty_transcript_count,
         },
     }
+
+
+def _private_slice(report: SliceReport) -> dict[str, object]:
+    return {
+        "policy_version": report.policy_version,
+        "category": report.category,
+        "label": report.label,
+        "meeting_count": report.meeting_count,
+        "duration_ms": report.duration_ms,
+        "preliminary": report.preliminary,
+        "summary": None if report.summary is None else _private_accuracy(report.summary),
+    }
+
+
+def _private_performance(summary: PerformanceSummary | None) -> dict[str, object] | None:
+    if summary is None:
+        return None
+    return {
+        "meeting_count": summary.meeting_count,
+        "included_meeting_count": summary.included_meeting_count,
+        "excluded_meeting_count": summary.excluded_meeting_count,
+        "excluded_meeting_ids": list(summary.excluded_meeting_ids),
+        "corpus_rtf": summary.corpus_rtf,
+        "per_meeting_rtf": _percentiles(summary.per_meeting_rtf),
+        "model_call_seconds": _percentiles(summary.model_call_seconds),
+        "stt_wall_seconds": _percentiles(summary.stt_wall_seconds),
+        "job_e2e_seconds": _percentiles(summary.job_e2e_seconds),
+    }
+
+
+def _private_resource(summary: ResourceSamplingSummary | None) -> dict[str, object] | None:
+    if summary is None:
+        return None
+    unavailable = summary.vram_unavailable
+    return {
+        "sample_count": summary.sample_count,
+        "peak_rss_bytes": summary.peak_rss_bytes,
+        "peak_vram_bytes": summary.peak_vram_bytes,
+        "vram_unavailable": (
+            None
+            if unavailable is None
+            else {"code": unavailable.code, "optional_extra": unavailable.optional_extra}
+        ),
+    }
+
+
+def _validate_resource_summary(summary: ResourceSamplingSummary | None) -> None:
+    if summary is None or summary.vram_unavailable is None:
+        return
+    unavailable = summary.vram_unavailable
+    if unavailable.code not in _VRAM_UNAVAILABLE_CODES or unavailable.optional_extra not in {
+        None,
+        "benchmark-gpu",
+    }:
+        raise ValueError("resource summary has an unsupported unavailable reason")
 
 
 def _public_summary(result: BenchmarkResult) -> dict[str, object]:
@@ -312,6 +410,8 @@ def _public_resource(summary: ResourceSamplingSummary | None) -> dict[str, objec
 def _public_slice_rows(reports: tuple[SliceReport, ...]) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for report in reports:
+        if report.category != "__overall__" or report.label != "__all__":
+            raise ValueError("public report projection is invalid")
         # Suppression happened in slices; do not serialize a row without its aggregate.
         if report.summary is None:
             continue
@@ -402,25 +502,76 @@ def _assert_no_public_links(path: Path) -> None:
             raise ValueError("public output root is unavailable") from None
 
 
-def _atomic_public_write(root: Path, filename: str, data: bytes) -> None:
+def _atomic_public_write(root: Path, filename: str, data: bytes) -> bytes:
     target = root / filename
     temporary = root / f".{filename}.{uuid.uuid4().hex}.tmp"
+    root_identity = _public_path_identity(root)
+    temporary_identity: tuple[object, object] | None = None
+    replaced = False
     try:
         with open(temporary, "xb") as handle:
+            temporary_identity = _public_file_identity(os.fstat(handle.fileno()))
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        if _is_link_or_reparse(root) or target.resolve(strict=False).parent != root:
+        _assert_no_public_links(root)
+        if (
+            _public_path_identity(root) != root_identity
+            or (target.exists() and _is_link_or_reparse(target))
+            or target.resolve(strict=False).parent != root
+            or _public_path_identity(temporary) != temporary_identity
+        ):
             raise ValueError("public output root changed")
         os.replace(temporary, target)
+        replaced = True
+        if _public_path_identity(root) != root_identity:
+            raise ValueError("public output root changed")
+        written = _read_verified_public(target, temporary_identity)
+        if written != data:
+            raise ValueError("public atomic write verification failed")
+        return written
     except OSError:
+        if _safe_public_path_identity(root) != root_identity:
+            raise ValueError("public output root changed") from None
         raise ValueError("public atomic write failed") from None
     finally:
         try:
-            if temporary.exists() and not _is_link_or_reparse(temporary):
+            if not replaced and temporary.exists() and not _is_link_or_reparse(temporary):
                 temporary.unlink()
         except OSError:
             pass
+
+
+def _public_file_identity(metadata: object) -> tuple[object, object]:
+    return (getattr(metadata, "st_dev", None), getattr(metadata, "st_ino", None))
+
+
+def _public_path_identity(path: Path) -> tuple[object, object]:
+    return _public_file_identity(os.stat(path, follow_symlinks=False))
+
+
+def _safe_public_path_identity(path: Path) -> tuple[object, object] | None:
+    try:
+        return _public_path_identity(path)
+    except OSError:
+        return None
+
+
+def _read_verified_public(target: Path, expected_identity: tuple[object, object] | None) -> bytes:
+    try:
+        with open(target, "rb") as handle:
+            opened_identity = _public_file_identity(os.fstat(handle.fileno()))
+            if (
+                opened_identity != expected_identity
+                or _public_path_identity(target) != opened_identity
+                or _is_link_or_reparse(target)
+            ):
+                raise ValueError("public atomic write verification failed")
+            return handle.read()
+    except ValueError:
+        raise
+    except OSError:
+        raise ValueError("public atomic write verification failed") from None
 
 
 def _walk_public_files(root: Path) -> list[Path]:
@@ -432,7 +583,8 @@ def _walk_public_files(root: Path) -> list[Path]:
             if _is_link_or_reparse(child) or child.is_file():
                 files.append(child)
             elif child.is_dir():
-                files.extend([child])
+                files.append(child)
+                stack.append(child)
             else:
                 files.append(child)
     return files
@@ -440,8 +592,8 @@ def _walk_public_files(root: Path) -> list[Path]:
 
 def _validate_summary(content: bytes) -> tuple[ValidationIssue, ...]:
     try:
-        payload = json.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        payload = json.loads(content.decode("utf-8"), object_pairs_hook=_reject_duplicate_json_keys)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return (ValidationIssue("invalid_json", "summary.json"),)
     if not isinstance(payload, dict):
         return (ValidationIssue("invalid_public_schema", "summary.json"),)
@@ -459,10 +611,22 @@ def _validate_summary(content: bytes) -> tuple[ValidationIssue, ...]:
             and _valid_accuracy(payload["accuracy"])
             and _valid_performance(payload["performance"])
             and _valid_resource(payload["resource"])
+            and _valid_frozen_headline_relation(
+                payload["run"], payload["accuracy"], payload["headline_metrics"]
+            )
         )
     except (KeyError, TypeError):
         valid = False
     return () if valid else (ValidationIssue("invalid_public_schema", "summary.json"),)
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    payload: dict[str, object] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise ValueError("duplicate JSON key")
+        payload[key] = value
+    return payload
 
 
 def _unknown_or_private_keys(value: object, allowed: set[str]) -> str | None:
@@ -491,7 +655,10 @@ def _contains_private_field(value: object) -> bool:
 def _valid_run(value: object) -> bool:
     if _unknown_or_private_keys(value, {"status"}):
         return False
-    return isinstance(value, dict) and value.get("status") in {item.value for item in RunState}
+    return isinstance(value, dict) and value.get("status") in {
+        RunState.COMPLETED.value,
+        RunState.COMPLETED_WITH_FAILURES.value,
+    }
 
 
 def _valid_rates(value: object, *, allow_none: bool = False) -> bool:
@@ -500,14 +667,28 @@ def _valid_rates(value: object, *, allow_none: bool = False) -> bool:
     if _unknown_or_private_keys(value, set(_METRIC_NAMES)):
         return False
     return isinstance(value, dict) and all(
-        _finite_number(value.get(name)) for name in _METRIC_NAMES
+        _finite_number(value.get(name)) and float(value[name]) >= 0.0 for name in _METRIC_NAMES
     )
 
 
 def _valid_accuracy(value: object) -> bool:
     if _unknown_or_private_keys(value, {"meeting_count", "frozen_failures"}):
         return False
-    return isinstance(value, dict) and all(_nonnegative_int(value.get(key)) for key in value)
+    return (
+        isinstance(value, dict)
+        and set(value) == {"meeting_count", "frozen_failures"}
+        and all(_nonnegative_int(value[key]) for key in value)
+    )
+
+
+def _valid_frozen_headline_relation(run: object, accuracy: object, headline: object) -> bool:
+    if not isinstance(run, dict) or not isinstance(accuracy, dict):
+        return False
+    frozen_failures = accuracy["frozen_failures"]
+    status = run["status"]
+    if frozen_failures:
+        return status == RunState.COMPLETED_WITH_FAILURES.value and headline is None
+    return status == RunState.COMPLETED.value and headline is not None
 
 
 def _valid_performance(value: object) -> bool:
@@ -530,7 +711,10 @@ def _valid_performance(value: object) -> bool:
     if not isinstance(value, dict):
         return False
     if value.get("status") == "not_available":
-        return set(value) == {"status", "reason"} and _safe_reason(value["reason"])
+        return (
+            set(value) == {"status", "reason"}
+            and value["reason"] == "performance_summary_not_collected"
+        )
     required = {
         "meeting_count",
         "included_meeting_count",
@@ -541,20 +725,16 @@ def _valid_performance(value: object) -> bool:
         "stt_wall_seconds",
         "job_e2e_seconds",
     }
+    count_keys = {"meeting_count", "included_meeting_count", "excluded_meeting_count"}
     return (
         set(value) == required
-        and all(
-            _nonnegative_int(value[key])
-            for key in required
-            - {
-                "corpus_rtf",
-                "per_meeting_rtf",
-                "model_call_seconds",
-                "stt_wall_seconds",
-                "job_e2e_seconds",
-            }
+        and all(_nonnegative_int(value[key]) for key in count_keys)
+        and value["included_meeting_count"] + value["excluded_meeting_count"]
+        == value["meeting_count"]
+        and (
+            value["corpus_rtf"] is None
+            or (_finite_number(value["corpus_rtf"]) and float(value["corpus_rtf"]) >= 0.0)
         )
-        and (value["corpus_rtf"] is None or _finite_number(value["corpus_rtf"]))
         and all(
             _valid_percentiles(value[key])
             for key in {
@@ -570,8 +750,13 @@ def _valid_performance(value: object) -> bool:
 def _valid_percentiles(value: object) -> bool:
     if _unknown_or_private_keys(value, {"p50", "p90", "maximum"}):
         return False
-    return isinstance(value, dict) and all(
-        value[key] is None or _finite_number(value[key]) for key in {"p50", "p90", "maximum"}
+    if not isinstance(value, dict) or set(value) != {"p50", "p90", "maximum"}:
+        return False
+    values = (value["p50"], value["p90"], value["maximum"])
+    if all(item is None for item in values):
+        return True
+    return all(_finite_number(item) and float(item) >= 0.0 for item in values) and (
+        float(value["p50"]) <= float(value["p90"]) <= float(value["maximum"])
     )
 
 
@@ -583,7 +768,10 @@ def _valid_resource(value: object) -> bool:
     if not isinstance(value, dict):
         return False
     if value.get("status") == "not_available":
-        return set(value) == {"status", "reason"} and _safe_reason(value["reason"])
+        return (
+            set(value) == {"status", "reason"}
+            and value["reason"] == "resource_summary_not_collected"
+        )
     if set(value) != {"sample_count", "peak_rss_bytes", "peak_vram_bytes", "vram"}:
         return False
     vram = value["vram"]
@@ -593,11 +781,16 @@ def _valid_resource(value: object) -> bool:
         and (value["peak_vram_bytes"] is None or _nonnegative_int(value["peak_vram_bytes"]))
         and isinstance(vram, dict)
         and (
-            (set(vram) == {"status"} and vram["status"] == "available")
+            (
+                set(vram) == {"status"}
+                and vram["status"] == "available"
+                and _nonnegative_int(value["peak_vram_bytes"])
+            )
             or (
                 set(vram) == {"status", "reason"}
                 and vram["status"] == "not_available"
-                and _safe_reason(vram["reason"])
+                and vram["reason"] in _VRAM_UNAVAILABLE_CODES
+                and value["peak_vram_bytes"] is None
             )
         )
     )
@@ -621,26 +814,43 @@ def _nonnegative_int(value: object) -> bool:
 
 def _validate_slices(content: bytes) -> tuple[ValidationIssue, ...]:
     try:
-        rows = list(csv.DictReader(content.decode("utf-8").splitlines()))
-    except (UnicodeDecodeError, csv.Error):
-        return (ValidationIssue("invalid_csv", "slices.csv"),)
-    if not rows and content.decode("utf-8", errors="ignore").strip() != ",".join(_SLICE_COLUMNS):
+        from io import StringIO
+
+        reader = csv.reader(StringIO(content.decode("utf-8"), newline=""), strict=True)
+        header = next(reader, None)
+        if header != list(_SLICE_COLUMNS) or len(header) != len(set(header)):
+            return (ValidationIssue("invalid_csv", "slices.csv"),)
+        rows = list(reader)
+    except (UnicodeDecodeError, csv.Error, ValueError, OverflowError):
         return (ValidationIssue("invalid_csv", "slices.csv"),)
     for row in rows:
-        if set(row) != set(_SLICE_COLUMNS) or None in row or not _valid_slice_row(row):
+        if len(row) != len(_SLICE_COLUMNS) or any(_formula_cell(value) for value in row):
+            return (ValidationIssue("invalid_csv", "slices.csv"),)
+        values = dict(zip(_SLICE_COLUMNS, row, strict=True))
+        if not _valid_slice_row(values):
             return (ValidationIssue("invalid_csv", "slices.csv"),)
     return ()
 
 
-def _valid_slice_row(row: dict[str | None, str | None]) -> bool:
-    return (
-        all(
-            isinstance(row[name], str) and _SAFE_TOKEN.fullmatch(row[name] or "")
-            for name in ("category", "label")
+def _formula_cell(value: str) -> bool:
+    return bool(value) and value[0] in "=+-@"
+
+
+def _valid_slice_row(row: Mapping[str, str]) -> bool:
+    try:
+        metrics_valid = all(
+            not row[name] or _finite_number(float(row[name])) and float(row[name]) >= 0.0
+            for name in _METRIC_NAMES
         )
-        and all((row[name] or "").isdigit() for name in ("meeting_count", "duration_ms"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return (
+        row["category"] == "__overall__"
+        and row["label"] == "__all__"
+        and row["meeting_count"].isdigit()
+        and row["duration_ms"].isdigit()
         and row["preliminary"] in {"true", "false"}
-        and all(not row[name] or _finite_number(float(row[name] or "")) for name in _METRIC_NAMES)
+        and metrics_valid
     )
 
 

@@ -47,3 +47,48 @@
 - The CLI deliberately accepts only the small synthetic serialized aggregate
   interface. Task 10 may compose `BenchmarkResult` from its orchestration
   outputs but should not relax the public allowlist or private capability path.
+
+## Fix round 1 — security gate evidence
+
+- RED/GREEN: added canary-bearing duplicate JSON at nested depth; the original
+  parser accepted the final duplicate key, and the hardened parser now returns
+  only `invalid_json`. JSON is parsed with a duplicate-key hook at every depth.
+- RED/GREEN: added duplicate/reordered CSV headers and formula-leading cells.
+  CSV validation now checks the complete ordered unique header before reading
+  rows, catches parsing/conversion/overflow errors as `invalid_csv`, and rejects
+  formula-leading cells.
+- RED/GREEN: public writing now builds and validates the complete projection
+  in memory before creating the output root. Until slice taxonomy is versioned,
+  only the aggregate `__overall__/__all__` row is permitted; specific caller
+  labels fail without artifacts being written.
+- RED/GREEN: the private report now contains full accuracy edits/error
+  analysis, slices, performance, resource summary, safe run record, and private
+  material. `BenchmarkResult` enforces the frozen-failure/status/null-headline
+  relation and bounded resource-unavailability contract.
+- RED/GREEN: CLI parse errors use the fixed `report_generation_failed` code and
+  do not echo a canary supplied as an unknown argument.
+- RED/GREEN: private `run_state._atomic_write` re-resolves and identity-checks
+  source, target, root, and parent after backup and immediately before replace.
+  A deterministic root-swap regression now fails before replacement.
+- RED/GREEN: public writes capture root/temp identities, revalidate immediately
+  before replace, verify final disk identity/content, and derive artifact
+  hashes/sizes from verified bytes. Nested directories and links are recursively
+  inspected by the validator.
+
+### Fix round verification
+
+- Focused reporting and run-state tests: `72 passed`.
+- Related reporting/privacy/schema/run-state/scoring/slices/performance suite:
+  `218 passed`.
+- Ruff check passed; `ruff format --check` reported five files formatted;
+  `git diff --check` passed.
+
+### Residual local-attacker race limitation
+
+The implementation re-resolves and identity-checks before replacement and
+verifies the installed public artifact afterward. On Windows, Python does not
+provide stable directory-handle replacement primitives used uniformly by this
+codebase, so a privileged local attacker can still race precisely inside the
+OS-level replace syscall. The writer fails closed on detection and does not
+return artifact metadata for an unverified generation; this is not claimed to
+be a complete defense against an attacker with filesystem replacement rights.

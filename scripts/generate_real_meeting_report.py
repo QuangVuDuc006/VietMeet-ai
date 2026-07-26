@@ -33,8 +33,20 @@ from evaluation.real_meeting.scoring import (  # noqa: E402
 )
 
 
+class _CliParseError(Exception):
+    pass
+
+
+class _SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise _CliParseError from None
+
+    def exit(self, status: int = 0, message: str | None = None) -> None:
+        raise _CliParseError from None
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _SafeArgumentParser(description=__doc__, add_help=False)
     parser.add_argument(
         "--input",
         type=Path,
@@ -109,7 +121,11 @@ def _result_from_serialized(payload: object) -> BenchmarkResult:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    try:
+        args = _parser().parse_args(argv)
+    except _CliParseError:
+        print("report_generation_failed", file=sys.stderr)
+        return 2
     if (args.private_root is None) != (args.repository_root is None) or (
         args.private_root is None
     ) != (args.private_output is None):

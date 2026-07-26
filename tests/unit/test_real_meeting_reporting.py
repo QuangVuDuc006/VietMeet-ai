@@ -84,9 +84,8 @@ def _result(*, frozen_failures: int = 0) -> BenchmarkResult:
         accuracy_summary=summary,
         slice_reports=(
             SliceReport(
-                "real-meeting-slices-v1", "domain", "synthetic", 3, 1_800_000, False, summary
+                "real-meeting-slices-v1", "__overall__", "__all__", 3, 1_800_000, False, summary
             ),
-            SliceReport("real-meeting-slices-v1", "accent", "suppressed", 1, 1, True, None),
         ),
         performance_summary=performance,
         resource_summary=resource,
@@ -124,8 +123,20 @@ def test_reports_project_aggregate_public_data_and_retain_private_material(tmp_p
     assert len(private_records) == 1
     assert {record.scope for record in public_records} == {"public"}
     private_payload = json.loads(private_bytes)
+    assert set(private_payload) == {
+        "schema_version",
+        "run",
+        "accuracy",
+        "slices",
+        "performance",
+        "resource",
+        "private_meeting_material",
+    }
     assert private_payload["private_meeting_material"]["transcript"] == CANARIES[0]
     assert private_payload["private_meeting_material"]["raw_error"]["nested"] == list(CANARIES)
+    assert private_payload["accuracy"]["normalized_words"]["hits"] == 9
+    assert private_payload["slices"][0]["category"] == "__overall__"
+    assert private_payload["performance"]["excluded_meeting_ids"] == [CANARIES[3]]
     assert all(canary.encode() not in public_bytes for canary in CANARIES)
     assert b"suppressed" not in public_bytes
     assert validate_public_artifacts(public_root) == ()
@@ -143,6 +154,22 @@ def test_frozen_failures_null_headlines_and_keep_unavailable_reasons(tmp_path: P
         "status": "not_available",
         "reason": "optional_dependency_unavailable",
     }
+
+
+def test_result_rejects_incoherent_frozen_failure_status_and_headlines() -> None:
+    """Break caught: failed frozen data is published as a completed headline result."""
+    result = _result(frozen_failures=1)
+    mismatched_run = result.run_record.model_copy(update={"status": RunState.COMPLETED.value})
+
+    with pytest.raises(ValueError, match="frozen failures"):
+        BenchmarkResult(
+            run_record=mismatched_run,
+            accuracy_summary=result.accuracy_summary,
+            slice_reports=result.slice_reports,
+            performance_summary=result.performance_summary,
+            resource_summary=result.resource_summary,
+            private_meeting_material=result.private_meeting_material,
+        )
 
 
 @pytest.mark.parametrize(
@@ -187,6 +214,122 @@ def test_public_validator_rejects_nested_private_fields_and_symlinks(tmp_path: P
 
     assert {"forbidden_private_field", "unsafe_artifact"}.issubset({issue.code for issue in issues})
     assert all("meeting-private-001" not in repr(issue) for issue in issues)
+
+
+def test_public_validator_rejects_duplicate_json_keys_before_private_value_is_hidden(
+    tmp_path: Path,
+) -> None:
+    """Break caught: a later duplicate key hides an early private value from json.loads."""
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    (root / "summary.json").write_text(
+        '{"accuracy":{"raw_error":"TRANSCRIPT_CANARY: chim én đọc bí mật","raw_error":"redacted"}}',
+        encoding="utf-8",
+    )
+
+    issues = validate_public_artifacts(root)
+
+    assert [issue.code for issue in issues] == ["invalid_json"]
+    assert all(CANARIES[0] not in repr(issue) for issue in issues)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "category,category,label,meeting_count,duration_ms,preliminary,normalized_wer,normalized_cer,semantic_normalized_wer,semantic_normalized_cer",
+        "label,category,meeting_count,duration_ms,preliminary,normalized_wer,normalized_cer,semantic_normalized_wer,semantic_normalized_cer",
+    ],
+)
+def test_public_validator_rejects_duplicate_or_reordered_csv_headers_and_formulas(
+    tmp_path: Path, header: str
+) -> None:
+    """Break caught: CSV parser accepts a duplicate header or spreadsheet formula cell."""
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    (root / "slices.csv").write_text(
+        header + "\n=PRIVATE_FORMULA,all,3,1800000,false,0.1,0.1,0.1,0.1\n"
+    )
+
+    issues = validate_public_artifacts(root)
+
+    assert [issue.code for issue in issues] == ["invalid_csv"]
+
+
+def test_public_validator_rejects_formula_cells_with_an_exact_header(tmp_path: Path) -> None:
+    """Break caught: formula injection survives once the CSV header itself is valid."""
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    (root / "slices.csv").write_text(
+        ",".join(
+            (
+                "category",
+                "label",
+                "meeting_count",
+                "duration_ms",
+                "preliminary",
+                "normalized_wer",
+                "normalized_cer",
+                "semantic_normalized_wer",
+                "semantic_normalized_cer",
+            )
+        )
+        + "\n__overall__,__all__,3,1800000,false,=1,0.1,0.1,0.1\n",
+        encoding="utf-8",
+    )
+
+    assert [issue.code for issue in validate_public_artifacts(root)] == ["invalid_csv"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda payload: payload.update({"accuracy": {}}),
+        lambda payload: payload["resource"].update(
+            {"vram": {"status": "not_available", "reason": "invented_reason"}}
+        ),
+    ],
+)
+def test_public_summary_validator_requires_complete_cross_field_safe_schema(
+    tmp_path: Path, mutate
+) -> None:
+    """Break caught: partial data or unbounded unavailable codes pass the public schema."""
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    path = root / "summary.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    mutate(payload)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert [issue.code for issue in validate_public_artifacts(root)] == ["invalid_public_schema"]
+
+
+def test_public_writer_rejects_specific_slice_before_creating_output(tmp_path: Path) -> None:
+    """Break caught: unversioned, caller-controlled slice labels become public output."""
+    result = _result()
+    result = BenchmarkResult(
+        run_record=result.run_record,
+        accuracy_summary=result.accuracy_summary,
+        slice_reports=(
+            SliceReport(
+                "real-meeting-slices-v1",
+                "domain",
+                "private-domain",
+                3,
+                1_800_000,
+                False,
+                _summary(),
+            ),
+        ),
+        performance_summary=result.performance_summary,
+        resource_summary=result.resource_summary,
+        private_meeting_material=result.private_meeting_material,
+    )
+    root = tmp_path / "public"
+
+    with pytest.raises(ValueError, match="public report projection"):
+        write_public_report(result, root)
+
+    assert not root.exists()
 
 
 def test_private_writer_revalidates_location_immediately_before_replace(
@@ -245,6 +388,53 @@ def test_public_writer_rejects_symlink_ancestor_of_output_root(tmp_path: Path) -
     assert not (outside / "report").exists()
 
 
+def test_public_writer_fails_closed_when_root_swaps_during_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break caught: a root swap between the last check and replace yields mixed generations."""
+    import evaluation.real_meeting.reporting as reporting_module
+
+    root = tmp_path / "public"
+    original_replace = reporting_module.os.replace
+    swapped = False
+
+    def swap_root(source, target):
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            root.rename(tmp_path / "public_old")
+            root.mkdir()
+        return original_replace(source, target)
+
+    monkeypatch.setattr(reporting_module.os, "replace", swap_root)
+
+    with pytest.raises(ValueError, match="public output root changed"):
+        write_public_report(_result(), root)
+
+    assert not list(root.iterdir())
+
+
+def test_public_validator_recurses_into_nested_directories_and_rejects_links(
+    tmp_path: Path,
+) -> None:
+    """Break caught: a nested link is skipped because the validator only lists one level."""
+    root = tmp_path / "public"
+    write_public_report(_result(), root)
+    nested = root / "nested"
+    nested.mkdir()
+    (nested / "unknown.bin").write_bytes(b"x")
+    target = tmp_path / "outside.bin"
+    target.write_bytes(b"x")
+    try:
+        (nested / "link.bin").symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"host cannot create a symlink: {error}")
+
+    issues = validate_public_artifacts(root)
+
+    assert {"unknown_artifact", "unsafe_artifact"}.issubset({issue.code for issue in issues})
+
+
 def test_validator_is_safe_for_missing_root(tmp_path: Path) -> None:
     """Break caught: a missing root surfaces a host-specific filesystem path."""
     issues = validate_public_artifacts(tmp_path / "missing")
@@ -287,3 +477,23 @@ def test_cli_writes_only_safe_public_artifact_metadata(tmp_path: Path) -> None:
     assert expected_metadata in completed.stdout
     assert CANARIES[0] not in completed.stdout + completed.stderr
     assert str(input_path) not in completed.stdout + completed.stderr
+
+
+def test_cli_parse_errors_do_not_echo_private_argument_values() -> None:
+    """Break caught: argparse help echoes an unknown argument carrying private data."""
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "scripts/generate_real_meeting_report.py",
+            "--unknown",
+            CANARIES[0],
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert completed.returncode == 2
+    assert completed.stdout == ""
+    assert completed.stderr == "report_generation_failed\n"
+    assert CANARIES[0] not in completed.stderr

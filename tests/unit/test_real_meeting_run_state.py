@@ -739,3 +739,28 @@ def test_checkpoint_revalidates_root_immediately_before_replace(
 
     assert not (journal.location.root / checkpoint_path).exists()
     assert list((tmp_path / "private_old").rglob("*.tmp")) == []
+
+
+def test_atomic_write_revalidates_after_backup_before_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A root swap after backup must fail before the staged private bytes are replaced."""
+    location = _location(tmp_path)
+    relative = PurePosixPath("reports/private.json")
+    location.create_output_directory(PurePosixPath("reports"))
+    run_state_module._atomic_write(location, relative, b"original-private-bytes")
+    original_backup = run_state_module._backup_existing_target
+
+    def swap_after_backup(*args, **kwargs):
+        previous = original_backup(*args, **kwargs)
+        location.root.rename(tmp_path / "private_old")
+        location.root.mkdir()
+        return previous
+
+    monkeypatch.setattr(run_state_module, "_backup_existing_target", swap_after_backup)
+
+    with pytest.raises(ValueError, match="root changed"):
+        run_state_module._atomic_write(location, relative, b"replacement-private-bytes")
+
+    assert (tmp_path / "private_old" / relative).read_bytes() == b"original-private-bytes"
+    assert not (location.root / relative).exists()

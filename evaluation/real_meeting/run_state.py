@@ -320,6 +320,20 @@ def _atomic_write(
             raise ValueError("private temporary output changed before replace")
         target = location.resolve_output(relative_path)
         previous = _backup_existing_target(location, relative_path, target)
+        # Backup is a mutable filesystem operation. Re-resolve every capability
+        # path immediately afterwards so a root/parent swap cannot redirect the
+        # staged private file into the old tree at os.replace time.
+        target = location.resolve_output(relative_path)
+        source = location.resolve_output(temporary_path)
+        if _path_identity(location.root) != root_identity:
+            raise ValueError("private root changed after validation")
+        if (
+            _path_identity(source.parent) != parent_identity
+            or _path_identity(target.parent) != parent_identity
+        ):
+            raise ValueError("private output directory changed after validation")
+        if _safe_identity(source) != temporary_identity:
+            raise ValueError("private temporary output changed before replace")
         os.replace(source, target)
         replaced = True
         target_identity = _safe_identity(target)
