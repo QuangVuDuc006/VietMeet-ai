@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 
 from evaluation.real_meeting.performance_metrics import (
+    CanonicalPrediction,
+    CanonicalPredictionSegment,
     PerformanceObservation,
     PredictionDigest,
     ResourceSampler,
@@ -330,91 +332,274 @@ def test_summary_rejects_incomplete_repetitions_and_invalid_observations() -> No
         _observation("synthetic-zero", 0, audio_seconds=0.0, rtf=1.0)
 
 
-def test_prediction_digests_ignore_only_timing_resource_path_and_creation_metadata() -> None:
+def _prediction_payload() -> dict[str, object]:
+    return {
+        "outcome": "transcribed",
+        "language": "vi",
+        "language_probability": 0.9,
+        "segments": [
+            {
+                "sequence_number": 0,
+                "text": "xin chao",
+                "start_time": 0.0,
+                "end_time": 0.5,
+                "confidence": 0.8,
+            },
+            {
+                "sequence_number": 1,
+                "text": "viet nam",
+                "start_time": 0.5,
+                "end_time": 1.0,
+                "confidence": 0.7,
+            },
+        ],
+    }
+
+
+def test_prediction_digest_uses_strict_allowlist_and_ignores_unknown_execution_metadata() -> None:
+    first_payload = _prediction_payload()
+    first_payload.update(
+        {
+            "meeting_id": "synthetic-private-a",
+            "worker_pid": 100,
+            "gpu_device": "synthetic-gpu-0",
+            "created_ns": 1,
+            "source": "file:///synthetic/first.wav",
+            "model_call_seconds": 1.0,
+        }
+    )
+    first_payload["segments"][0]["private_uri"] = "s3://synthetic/first"  # type: ignore[index]
     first_payload = {
-        "meeting_id": "synthetic-meeting",
-        "segments": [{"text": "xin chao", "start_ms": 0, "end_ms": 500}],
-        "model_call_seconds": 1.0,
+        **first_payload,
         "resource_samples": [{"rss_bytes": 100}],
-        "source_path": "C:/synthetic/first.wav",
-        "created_at": "2026-01-01T00:00:00Z",
     }
-    second_payload = {
-        "created_at": "2026-02-02T00:00:00Z",
-        "source_path": "C:/synthetic/second.wav",
-        "resource_samples": [{"rss_bytes": 999}],
-        "model_call_seconds": 9.0,
-        "segments": [{"end_ms": 500, "start_ms": 0, "text": "xin chao"}],
-        "meeting_id": "synthetic-meeting",
-    }
-    changed_payload = {
-        **second_payload,
-        "segments": [{"text": "xin chao khac", "start_ms": 0, "end_ms": 500}],
-    }
+    second_payload = _prediction_payload()
+    second_payload.update(
+        {
+            "meeting_id": "synthetic-private-b",
+            "worker_pid": 999,
+            "gpu_device": "synthetic-gpu-9",
+            "created_ns": 999,
+            "source": "https://synthetic.invalid/second.wav",
+            "unknown_future_metadata": {"anything": True},
+        }
+    )
+    second_payload["segments"][0]["private_uri"] = "s3://synthetic/second"  # type: ignore[index]
     runs = (
         PredictionDigest.from_prediction(0, first_payload),
         PredictionDigest.from_prediction(1, second_payload),
         PredictionDigest.from_prediction(2, second_payload),
     )
 
-    deterministic = compare_prediction_hashes(runs)
-    changed = compare_prediction_hashes(
-        (runs[0], PredictionDigest.from_prediction(1, changed_payload))
-    )
+    report = compare_prediction_hashes(runs)
 
-    assert deterministic.deterministic is True
-    assert deterministic.canonical_hash == runs[0].canonical_hash
-    assert deterministic.mismatched_repetitions == ()
-    assert changed.deterministic is False
-    assert changed.mismatched_repetitions == (1,)
+    assert report.deterministic is True
+    assert report.canonical_hash == runs[0].canonical_hash
+    assert report.mismatched_repetitions == ()
 
 
-def test_prediction_digest_preserves_prediction_timestamps_and_sequence_order() -> None:
-    baseline = {
-        "segments": [
-            {"text": "mot", "start_ms": 0, "end_ms": 500},
-            {"text": "hai", "start_ms": 500, "end_ms": 1_000},
-        ]
+@pytest.mark.parametrize(
+    "mutated_payload",
+    (
+        {
+            **_prediction_payload(),
+            "segments": [
+                {
+                    **_prediction_payload()["segments"][0],  # type: ignore[index]
+                    "text": "noi dung khac",
+                },
+                _prediction_payload()["segments"][1],  # type: ignore[index]
+            ],
+        },
+        {
+            **_prediction_payload(),
+            "segments": [
+                {
+                    **_prediction_payload()["segments"][0],  # type: ignore[index]
+                    "start_time": 0.1,
+                },
+                _prediction_payload()["segments"][1],  # type: ignore[index]
+            ],
+        },
+        {
+            **_prediction_payload(),
+            "segments": list(reversed(_prediction_payload()["segments"])),  # type: ignore[arg-type]
+        },
+        {
+            **_prediction_payload(),
+            "segments": [
+                {
+                    **_prediction_payload()["segments"][0],  # type: ignore[index]
+                    "confidence": 0.2,
+                },
+                _prediction_payload()["segments"][1],  # type: ignore[index]
+            ],
+        },
+        {**_prediction_payload(), "language": "en"},
+        {**_prediction_payload(), "language_probability": 0.1},
+        {
+            **_prediction_payload(),
+            "outcome": "no_speech",
+            "segments": [],
+        },
+    ),
+)
+def test_prediction_digest_preserves_allowlisted_prediction_content(
+    mutated_payload: dict[str, object],
+) -> None:
+    baseline = PredictionDigest.from_prediction(0, _prediction_payload())
+    mutated = PredictionDigest.from_prediction(1, mutated_payload)
+    baseline_repeat = PredictionDigest.from_prediction(2, _prediction_payload())
+
+    report = compare_prediction_hashes((baseline, mutated, baseline_repeat))
+
+    assert report.deterministic is False
+    assert report.mismatched_repetitions == (1,)
+
+
+def test_prediction_digest_preserves_second_based_timestamps() -> None:
+    first = {
+        "outcome": "transcribed",
+        "language": None,
+        "language_probability": None,
+        "segments": [{"sequence_number": 0, "text": "mot", "start": 0.0, "end": 0.5}],
     }
-    changed_timestamp = {
-        "segments": [
-            {"text": "mot", "start_ms": 10, "end_ms": 500},
-            {"text": "hai", "start_ms": 500, "end_ms": 1_000},
-        ]
+    changed = {
+        **first,
+        "segments": [{"sequence_number": 0, "text": "mot", "start": 0.1, "end": 0.5}],
     }
-    changed_order = {"segments": list(reversed(baseline["segments"]))}
-    baseline_digest = PredictionDigest.from_prediction(0, baseline)
-
-    timestamp_report = compare_prediction_hashes(
-        (baseline_digest, PredictionDigest.from_prediction(1, changed_timestamp))
-    )
-    order_report = compare_prediction_hashes(
-        (baseline_digest, PredictionDigest.from_prediction(1, changed_order))
+    runs = (
+        PredictionDigest.from_prediction(0, first),
+        PredictionDigest.from_prediction(1, changed),
+        PredictionDigest.from_prediction(2, first),
     )
 
-    assert timestamp_report.deterministic is False
-    assert timestamp_report.mismatched_repetitions == (1,)
-    assert order_report.deterministic is False
-    assert order_report.mismatched_repetitions == (1,)
+    assert compare_prediction_hashes(runs).mismatched_repetitions == (1,)
+
+
+def test_prediction_projection_canonicalizes_millisecond_timestamp_aliases() -> None:
+    millisecond_payload = _prediction_payload()
+    millisecond_payload["segments"] = [
+        {
+            "sequence_number": 0,
+            "text": "xin chao",
+            "start_ms": 0,
+            "end_ms": 500,
+            "confidence": 0.8,
+        },
+        {
+            "sequence_number": 1,
+            "text": "viet nam",
+            "start_ms": 500,
+            "end_ms": 1_000,
+            "confidence": 0.7,
+        },
+    ]
+    runs = (
+        PredictionDigest.from_prediction(0, _prediction_payload()),
+        PredictionDigest.from_prediction(1, millisecond_payload),
+        PredictionDigest.from_prediction(2, _prediction_payload()),
+    )
+
+    assert compare_prediction_hashes(runs).deterministic is True
 
 
 def test_prediction_digest_uses_nfc_canonical_json() -> None:
-    composed = PredictionDigest.from_prediction(
-        0, {"text": "caf\N{LATIN SMALL LETTER E WITH ACUTE}"}
-    )
-    decomposed = PredictionDigest.from_prediction(1, {"text": "cafe\N{COMBINING ACUTE ACCENT}"})
+    composed_payload = _prediction_payload()
+    composed_payload["segments"][0]["text"] = "caf\N{LATIN SMALL LETTER E WITH ACUTE}"  # type: ignore[index]
+    decomposed_payload = _prediction_payload()
+    decomposed_payload["segments"][0]["text"] = "cafe\N{COMBINING ACUTE ACCENT}"  # type: ignore[index]
+    composed = PredictionDigest.from_prediction(0, composed_payload)
+    decomposed = PredictionDigest.from_prediction(1, decomposed_payload)
+    repeat = PredictionDigest.from_prediction(2, decomposed_payload)
 
-    report = compare_prediction_hashes((composed, decomposed))
+    report = compare_prediction_hashes((composed, decomposed, repeat))
 
     assert report.deterministic is True
 
 
-def test_public_metric_records_are_immutable_and_validate_digest_inputs() -> None:
-    digest = PredictionDigest.from_prediction(0, {"text": "synthetic"})
+@pytest.mark.parametrize(
+    "payload",
+    (
+        {},
+        {"outcome": "transcribed"},
+        {"outcome": "transcribed", "segments": "invalid"},
+        {
+            "outcome": "transcribed",
+            "segments": [{"sequence_number": 0, "text": "missing timestamps"}],
+        },
+        {
+            "outcome": "transcribed",
+            "segments": [
+                {
+                    "sequence_number": 0,
+                    "text": "ambiguous timestamps",
+                    "start_ms": 0,
+                    "end_ms": 100,
+                    "start": 0.0,
+                    "end": 0.1,
+                }
+            ],
+        },
+    ),
+)
+def test_prediction_digest_rejects_missing_or_ambiguous_prediction_structure(
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        PredictionDigest.from_prediction(0, payload)
+
+
+@pytest.mark.parametrize(
+    "runs",
+    (
+        (),
+        (PredictionDigest.from_prediction(0, _prediction_payload()),),
+        tuple(
+            PredictionDigest.from_prediction(repetition, _prediction_payload())
+            for repetition in (0, 1)
+        ),
+        tuple(
+            PredictionDigest.from_prediction(repetition, _prediction_payload())
+            for repetition in (0, 1, 3)
+        ),
+        tuple(
+            PredictionDigest.from_prediction(repetition, _prediction_payload())
+            for repetition in (0, 1, 2, 3)
+        ),
+    ),
+)
+def test_compare_prediction_hashes_requires_exact_repetitions_zero_one_two(
+    runs: tuple[PredictionDigest, ...],
+) -> None:
+    with pytest.raises(ValueError, match=r"three|\{0, 1, 2\}"):
+        compare_prediction_hashes(runs)
+
+
+def test_compare_prediction_hashes_rejects_duplicate_repetitions() -> None:
+    duplicate = PredictionDigest.from_prediction(0, _prediction_payload())
+
+    with pytest.raises(ValueError, match="unique"):
+        compare_prediction_hashes((duplicate, duplicate, duplicate))
+
+
+def test_public_metric_records_are_immutable_and_typed_projection_is_task10_usable() -> None:
+    prediction = CanonicalPrediction(
+        outcome="transcribed",
+        language="vi",
+        language_probability=0.9,
+        segments=(
+            CanonicalPredictionSegment(
+                sequence_number=0,
+                text="synthetic",
+                start_time=0.0,
+                end_time=0.1,
+            ),
+        ),
+    )
+    digest = PredictionDigest.from_prediction(0, prediction)
 
     with pytest.raises(FrozenInstanceError):
         digest.repetition = 1  # type: ignore[misc]
     with pytest.raises(ValueError, match="repetition"):
-        PredictionDigest.from_prediction(True, {"text": "synthetic"})
-    with pytest.raises(ValueError, match="at least one"):
-        compare_prediction_hashes(())
+        PredictionDigest.from_prediction(True, _prediction_payload())

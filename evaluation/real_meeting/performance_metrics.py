@@ -85,6 +85,36 @@ def _require_positive_float(value: object, field_name: str) -> float:
     return converted
 
 
+def _require_nonnegative_float(value: object, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a finite non-negative number")
+    converted = float(value)
+    if not math.isfinite(converted) or converted < 0.0:
+        raise ValueError(f"{field_name} must be a finite non-negative number")
+    return converted
+
+
+def _require_nonnegative_int(value: object, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} must be a non-negative integer")
+    return value
+
+
+def _require_positive_int(value: object, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return value
+
+
+def _require_optional_probability(value: object, field_name: str) -> float | None:
+    if value is None:
+        return None
+    converted = _require_nonnegative_float(value, field_name)
+    if converted > 1.0:
+        raise ValueError(f"{field_name} must be between zero and one")
+    return converted
+
+
 def _require_optional_positive_float(value: object, field_name: str) -> float | None:
     if value is None:
         return None
@@ -146,6 +176,128 @@ class PerformanceSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class CanonicalPredictionSegment:
+    sequence_number: int
+    text: str
+    start_time: float
+    end_time: float
+    confidence: float | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.sequence_number, bool)
+            or not isinstance(self.sequence_number, int)
+            or self.sequence_number < 0
+        ):
+            raise ValueError("sequence_number must be a non-negative integer")
+        if not isinstance(self.text, str):
+            raise ValueError("segment text must be a string")
+        start_time = _require_nonnegative_float(self.start_time, "start_time")
+        end_time = _require_positive_float(self.end_time, "end_time")
+        if end_time <= start_time:
+            raise ValueError("end_time must be after start_time")
+        object.__setattr__(self, "start_time", start_time)
+        object.__setattr__(self, "end_time", end_time)
+        confidence = _require_optional_probability(self.confidence, "confidence")
+        object.__setattr__(self, "confidence", confidence)
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> CanonicalPredictionSegment:
+        if not isinstance(value, Mapping):
+            raise ValueError("prediction segments must be objects")
+        required = {"sequence_number", "text"}
+        if not required.issubset(value):
+            raise ValueError("prediction segments require sequence_number and text")
+
+        timestamp_pairs = (
+            ("start_time", "end_time", 1.0),
+            ("start", "end", 1.0),
+            ("start_ms", "end_ms", 1_000.0),
+        )
+        present_pairs: list[tuple[str, str, float]] = []
+        for start_key, end_key, divisor in timestamp_pairs:
+            start_present = start_key in value
+            end_present = end_key in value
+            if start_present != end_present:
+                raise ValueError("prediction segment timestamp pairs must be complete")
+            if start_present:
+                present_pairs.append((start_key, end_key, divisor))
+        if len(present_pairs) != 1:
+            raise ValueError("prediction segments require exactly one timestamp pair")
+
+        start_key, end_key, divisor = present_pairs[0]
+        if divisor == 1_000.0:
+            start_raw = _require_nonnegative_int(value[start_key], start_key)
+            end_raw = _require_positive_int(value[end_key], end_key)
+            start_time = start_raw / divisor
+            end_time = end_raw / divisor
+        else:
+            start_time = _require_nonnegative_float(value[start_key], start_key)
+            end_time = _require_positive_float(value[end_key], end_key)
+        return cls(
+            sequence_number=value["sequence_number"],  # type: ignore[arg-type]
+            text=value["text"],  # type: ignore[arg-type]
+            start_time=start_time,
+            end_time=end_time,
+            confidence=value.get("confidence"),  # type: ignore[arg-type]
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalPrediction:
+    outcome: str
+    language: str | None
+    language_probability: float | None
+    segments: tuple[CanonicalPredictionSegment, ...]
+
+    def __post_init__(self) -> None:
+        if self.outcome not in {"transcribed", "no_speech"}:
+            raise ValueError("outcome must be transcribed or no_speech")
+        if self.language is not None and (
+            not isinstance(self.language, str) or not self.language.strip()
+        ):
+            raise ValueError("language must be null or a non-empty string")
+        probability = _require_optional_probability(
+            self.language_probability, "language_probability"
+        )
+        object.__setattr__(self, "language_probability", probability)
+        if not isinstance(self.segments, tuple) or any(
+            not isinstance(segment, CanonicalPredictionSegment) for segment in self.segments
+        ):
+            raise ValueError("segments must be a tuple of CanonicalPredictionSegment values")
+        sequence_numbers = [segment.sequence_number for segment in self.segments]
+        if len(sequence_numbers) != len(set(sequence_numbers)):
+            raise ValueError("prediction segment sequence numbers must be unique")
+        if self.outcome == "transcribed" and not self.segments:
+            raise ValueError("transcribed predictions require at least one segment")
+        if self.outcome == "no_speech" and self.segments:
+            raise ValueError("no_speech predictions require empty segments")
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> CanonicalPrediction:
+        if not isinstance(value, Mapping):
+            raise ValueError("prediction must be an object")
+        required = {"outcome", "language", "language_probability", "segments"}
+        if not required.issubset(value):
+            raise ValueError("prediction is missing required transcript-result fields")
+        raw_segments = value["segments"]
+        if not isinstance(raw_segments, (list, tuple)):
+            raise ValueError("prediction segments must be an ordered array")
+        segments = tuple(
+            segment
+            if isinstance(segment, CanonicalPredictionSegment)
+            else CanonicalPredictionSegment.from_mapping(segment)  # type: ignore[arg-type]
+            for segment in raw_segments
+        )
+        return cls(
+            outcome=value["outcome"],  # type: ignore[arg-type]
+            language=value["language"],  # type: ignore[arg-type]
+            language_probability=value["language_probability"],  # type: ignore[arg-type]
+            segments=segments,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class PredictionDigest:
     repetition: int
     canonical_hash: str
@@ -165,8 +317,16 @@ class PredictionDigest:
             raise ValueError("canonical_hash must be a lowercase SHA-256 hex digest")
 
     @classmethod
-    def from_prediction(cls, repetition: int, prediction: object) -> PredictionDigest:
-        canonical = _canonical_prediction(prediction)
+    def from_prediction(
+        cls,
+        repetition: int,
+        prediction: CanonicalPrediction | Mapping[str, object],
+    ) -> PredictionDigest:
+        canonical = (
+            prediction
+            if isinstance(prediction, CanonicalPrediction)
+            else CanonicalPrediction.from_mapping(prediction)
+        )
         try:
             payload = canonical_json_bytes(canonical)
         except (TypeError, ValueError) as error:
@@ -180,51 +340,6 @@ class DeterminismReport:
     canonical_hash: str
     mismatched_repetitions: tuple[int, ...]
     run_count: int
-
-
-_IGNORED_METADATA_KEYS = frozenset(
-    {
-        "clock_ns",
-        "created_at",
-        "creation_timestamp",
-        "generated_at",
-        "job_e2e_seconds",
-        "model_call_seconds",
-        "monotonic_ns",
-        "peak_rss_bytes",
-        "peak_vram_bytes",
-        "resource_samples",
-        "resource_snapshot",
-        "resources",
-        "rss_bytes",
-        "stt_wall_seconds",
-        "vram_bytes",
-        "wall_clock_ns",
-    }
-)
-
-
-def _is_ignored_metadata_key(key: str) -> bool:
-    return (
-        key in _IGNORED_METADATA_KEYS
-        or key == "path"
-        or key.endswith("_path")
-        or key.startswith("resource_")
-    )
-
-
-def _canonical_prediction(value: object) -> object:
-    if isinstance(value, Mapping):
-        canonical: dict[str, object] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise ValueError("prediction object keys must be strings")
-            if not _is_ignored_metadata_key(key):
-                canonical[key] = _canonical_prediction(item)
-        return canonical
-    if isinstance(value, (list, tuple)):
-        return [_canonical_prediction(item) for item in value]
-    return value
 
 
 class _NvmlVramCollector:
@@ -541,15 +656,18 @@ def summarize_performance(
 
 
 def compare_prediction_hashes(runs: Sequence[PredictionDigest]) -> DeterminismReport:
-    """Compare canonical prediction digests against the lowest repetition."""
+    """Compare the exact three canonical repetition digests against repetition zero."""
 
-    if not runs:
-        raise ValueError("runs must contain at least one prediction digest")
     if any(not isinstance(run, PredictionDigest) for run in runs):
         raise ValueError("runs must contain PredictionDigest values")
-    ordered = sorted(runs, key=lambda item: item.repetition)
-    if len({run.repetition for run in ordered}) != len(ordered):
+    if len(runs) != 3:
+        raise ValueError("runs must contain exactly three prediction digests")
+    repetitions = [run.repetition for run in runs]
+    if len(set(repetitions)) != len(repetitions):
         raise ValueError("prediction digest repetitions must be unique")
+    if set(repetitions) != {0, 1, 2}:
+        raise ValueError("prediction digest repetitions must be {0, 1, 2}")
+    ordered = sorted(runs, key=lambda item: item.repetition)
     baseline = ordered[0]
     mismatches = tuple(
         run.repetition for run in ordered[1:] if run.canonical_hash != baseline.canonical_hash

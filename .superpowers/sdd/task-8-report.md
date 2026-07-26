@@ -47,7 +47,7 @@ Result: exit 0, `10 passed in 0.05s`.
 
 ### Review remediation RED/GREEN
 
-Independent review identified missing NFC normalization, a stale partial VRAM peak after NVML
+An internal pre-controller review identified missing NFC normalization, a stale partial VRAM peak after NVML
 failure, swallowed background RSS failure, non-exact repetition IDs, and missing NVML cleanup when
 initial context entry failed. Tests were added before the corresponding fixes.
 
@@ -100,8 +100,9 @@ ruff format --check evaluation/real_meeting/performance_metrics.py tests/unit/te
 
 Results: exit 0, `All checks passed!`; exit 0, `2 files already formatted`.
 
-Independent re-review returned `READY`: all five findings were addressed and no new Critical or
-Important issue was found.
+The internal pre-controller recheck found no additional issue at that point. It was not a
+controller review or final acceptance gate; controller review subsequently opened Fix Round 1
+below.
 
 ## Self-review
 
@@ -125,3 +126,76 @@ Important issue was found.
   base dependency and optional `benchmark-gpu` extra.
 - The sampler treats required process-tree collection failure as an explicit invalid measurement;
   it does not fabricate or extrapolate missing RSS samples.
+
+## Controller Fix Round 1 — exact determinism runs and typed prediction projection
+
+The observability controller review found two Important defects in commit `ec7c0f6`: determinism
+comparison accepted incomplete or arbitrary repetitions, and its recursive metadata denylist could
+allow unlisted execution metadata to alter the digest. The fix is intentionally confined to Task 8
+code/tests and this report.
+
+### RED evidence
+
+Tests were changed before the production projection. The first focused run failed during collection
+with exit 1 because the new public `CanonicalPrediction` type did not exist:
+
+```text
+ImportError: cannot import name 'CanonicalPrediction'
+1 error in 0.25s
+```
+
+After adding only typed dataclass shells so every behavior test could collect, the same command:
+
+```powershell
+pytest -q tests/unit/test_real_meeting_performance_metrics.py
+```
+
+failed at exit 1 with `12 failed, 20 passed in 0.33s`. The failures covered changing
+`worker_pid`/GPU/creation-clock/URI/unknown metadata, five missing or ambiguous prediction shapes,
+empty/single/two/wrong-ID/extra digest runs, and missing typed-projection integration.
+
+### Fix and GREEN evidence
+
+- `CanonicalPrediction` now allowlists the actual content fields of
+  `services.stt.contracts.FinalTranscriptionResult`: outcome, language, language probability, and
+  ordered segments containing sequence number, start/end time, text, and confidence.
+- Mapping projection requires the complete transcript-result structure, validates types/ranges and
+  outcome/segment relationships, accepts exactly one of `start_time/end_time`, `start/end`, or
+  `start_ms/end_ms`, and canonicalizes all three to seconds. Every unknown key is excluded, including
+  worker PID, GPU device, monotonic/creation clocks, meeting identity, paths, and URI-style sources.
+- `PredictionDigest.from_prediction` accepts either the immutable typed projection or a strict
+  mapping projection for one result. Meeting grouping remains a Task 10 runner responsibility;
+  private meeting identity is not part of prediction content.
+- `compare_prediction_hashes` requires exactly three unique digests with repetition IDs `{0, 1, 2}`
+  before selecting repetition zero as its baseline.
+
+Focused GREEN:
+
+```powershell
+pytest -q tests/unit/test_real_meeting_performance_metrics.py
+```
+
+Result: exit 0, `33 passed in 0.17s`.
+
+Related real-meeting regression:
+
+```powershell
+$realMeetingTests = Get-ChildItem 'tests/unit' -Filter 'test_real_meeting_*.py' |
+    ForEach-Object { $_.FullName }
+pytest -q @realMeetingTests
+```
+
+Result: exit 0, `436 passed in 15.55s`.
+
+### Fix-round limitations
+
+- `FinalTranscriptionResult` has no speaker field, so this projection does not invent or hash one.
+  If production later adds speaker attribution as prediction content, the versioned allowlist must
+  be extended explicitly with regression tests.
+- All values remain synthetic. This fix changes determinism framework behavior only and makes no
+  real-meeting or real-hardware determinism claim.
+
+Final fresh verification after report wording and metadata-mutation coverage: focused exit 0,
+`33 passed in 0.16s`; related real-meeting exit 0, `436 passed in 17.05s`; Ruff check reported
+`All checks passed!`; Ruff format check reported `2 files already formatted`; and
+`git diff --check` reported no whitespace error (only the repository's LF-to-CRLF warning).
