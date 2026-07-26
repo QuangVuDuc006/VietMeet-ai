@@ -31,6 +31,7 @@ from evaluation.real_meeting.scoring import (  # noqa: E402
     AccuracySummary,
     ErrorAnalysis,
 )
+from evaluation.real_meeting.slices import SliceReport  # noqa: E402
 
 
 class _CliParseError(Exception):
@@ -92,9 +93,13 @@ def _result_from_serialized(payload: object) -> BenchmarkResult:
     raw_accuracy = payload["accuracy"]
     if not isinstance(raw_accuracy, Mapping) or set(raw_accuracy) != {
         "meeting_count",
+        "duration_ms",
         "frozen_failures",
         "headline_metrics",
     }:
+        raise ValueError("invalid serialized report input")
+    duration_ms = raw_accuracy["duration_ms"]
+    if type(duration_ms) is not int or duration_ms <= 0:
         raise ValueError("invalid serialized report input")
     zero = EditStatistics(0, 0, 0, 0)
     summary = AccuracySummary(
@@ -113,7 +118,17 @@ def _result_from_serialized(payload: object) -> BenchmarkResult:
     return BenchmarkResult(
         run_record=RunRecord.model_validate_json(json.dumps(payload["run"])),
         accuracy_summary=summary,
-        slice_reports=(),
+        slice_reports=(
+            SliceReport(
+                "real-meeting-slices-v1",
+                "__overall__",
+                "__all__",
+                summary.meeting_count,
+                duration_ms,
+                False,
+                summary,
+            ),
+        ),
         performance_summary=None,
         resource_summary=None,
         private_meeting_material=payload["private_meeting_material"],

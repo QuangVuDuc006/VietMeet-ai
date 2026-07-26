@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import uuid
 from collections.abc import Mapping
@@ -56,6 +57,7 @@ _VRAM_UNAVAILABLE_CODES = frozenset(
     }
 )
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_SHA256_IDENTITY = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _PRIVATE_FIELD_MARKERS = frozenset(
     {
         "meeting_id",
@@ -111,6 +113,7 @@ class BenchmarkResult:
         if not isinstance(self.private_meeting_material, Mapping):
             raise TypeError("private_meeting_material must be a mapping")
         _json_safe(self.private_meeting_material)
+        _require_coherent_aggregate_slice(self.slice_reports, self.accuracy_summary)
         frozen = self.accuracy_summary.frozen_failures
         if self.run_record.status == RunState.COMPLETED_WITH_FAILURES.value:
             if frozen < 1 or self.accuracy_summary.headline_metrics is not None:
@@ -147,6 +150,15 @@ class _PublicRootAnchor:
     identities: tuple[tuple[Path, tuple[object, object]], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _OwnedPublicDirectory:
+    """A transaction directory owned only while its no-follow identity is unchanged."""
+
+    path: Path
+    identity: tuple[object, object]
+    parent_anchor: _PublicRootAnchor
+
+
 def write_private_report(
     result: BenchmarkResult, location: ValidatedPrivateLocation, output_path: PurePosixPath
 ) -> tuple[ArtifactRecord, ...]:
@@ -169,29 +181,45 @@ def write_private_report(
 
 
 def write_public_report(result: BenchmarkResult, output_root: Path) -> tuple[ArtifactRecord, ...]:
-    """Write a confined, atomically replaced aggregate-only public report."""
+    """Transactionally publish one confined aggregate-only public bundle."""
 
     _require_result(result)
     summary = _public_summary(result)
     files = {
         "summary.json": _json_bytes(summary),
-        "slices.csv": _csv_bytes(_public_slice_rows(result.slice_reports)),
+        "slices.csv": _csv_bytes(_public_slice_rows(result.slice_reports, result.accuracy_summary)),
         "report.md": _markdown_bytes(summary),
     }
-    if any(
-        (
-            _validate_summary(files["summary.json"]),
-            _validate_slices(files["slices.csv"]),
-            _validate_markdown(files["report.md"]),
-        )
+    parsed_summary, summary_issues = _parse_public_summary(files["summary.json"])
+    parsed_slice, slice_issues = _parse_public_slice(files["slices.csv"])
+    if (
+        summary_issues
+        or parsed_summary is None
+        or slice_issues
+        or parsed_slice is None
+        or not _valid_slice_summary_relation(parsed_slice, parsed_summary)
+        or files["report.md"] != _markdown_bytes(parsed_summary)
     ):
         raise ValueError("public report projection is invalid")
-    root = _prepare_public_root(output_root)
-    records: list[ArtifactRecord] = []
-    for filename, data in files.items():
-        written = _atomic_public_write(root, filename, data)
-        records.append(_artifact(PurePosixPath(filename), written, "public"))
-    return tuple(records)
+    root, parent_anchor, previous_root_anchor = _prepare_public_destination(output_root)
+    staging: _OwnedPublicDirectory | None = None
+    try:
+        staging = _create_public_sibling(root, "staging", parent_anchor)
+        for filename, data in files.items():
+            _atomic_public_write(staging.path, filename, data)
+        if validate_public_artifacts(staging.path):
+            raise ValueError("staged public report is invalid")
+        installed_files = _publish_staged_public_bundle(
+            staging, root, parent_anchor, previous_root_anchor
+        )
+    except (OSError, RuntimeError, ValueError):
+        if staging is not None:
+            _remove_owned_public_tree(staging)
+        raise
+    return tuple(
+        _artifact(PurePosixPath(filename), installed_files[filename], "public")
+        for filename in ("summary.json", "slices.csv", "report.md")
+    )
 
 
 def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
@@ -206,6 +234,7 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
     root = anchor.root
     issues: list[ValidationIssue] = []
     seen: set[str] = set()
+    contents: dict[str, bytes] = {}
     try:
         paths = _walk_public_files(root)
     except (OSError, RuntimeError, ValueError):
@@ -238,16 +267,31 @@ def validate_public_artifacts(output_root: Path) -> tuple[ValidationIssue, ...]:
             continue
         if not _verify_public_root_anchor(anchor):
             return (ValidationIssue("unsafe_public_root"),)
-        if name == "summary.json":
-            issues.extend(_validate_summary(content))
-        elif name == "slices.csv":
-            issues.extend(_validate_slices(content))
-        else:
-            issues.extend(_validate_markdown(content))
+        contents[name] = content
     if not _verify_public_root_anchor(anchor):
         return (ValidationIssue("unsafe_public_root"),)
     for name in sorted(_PUBLIC_FILES - seen):
         issues.append(ValidationIssue("missing_artifact", name))
+    summary: dict[str, object] | None = None
+    if "summary.json" in contents:
+        summary, summary_issues = _parse_public_summary(contents["summary.json"])
+        issues.extend(summary_issues)
+    parsed_slice: dict[str, str] | None = None
+    if "slices.csv" in contents:
+        parsed_slice, slice_issues = _parse_public_slice(contents["slices.csv"])
+        issues.extend(slice_issues)
+        if (
+            not slice_issues
+            and parsed_slice is not None
+            and summary is not None
+            and not _valid_slice_summary_relation(parsed_slice, summary)
+        ):
+            issues.append(ValidationIssue("invalid_csv", "slices.csv"))
+    if "report.md" in contents:
+        if summary is None:
+            issues.extend(_validate_markdown(contents["report.md"]))
+        elif contents["report.md"] != _markdown_bytes(summary):
+            issues.append(ValidationIssue("invalid_markdown", "report.md"))
     return tuple(issues)
 
 
@@ -381,7 +425,11 @@ def _public_summary(result: BenchmarkResult) -> dict[str, object]:
     )
     return {
         "schema_version": _PUBLIC_SCHEMA_VERSION,
-        "run": {"status": result.run_record.status},
+        "run": {
+            "status": result.run_record.status,
+            "dataset_hash": result.run_record.dataset_hash,
+            "config_hash": result.run_record.config_hash,
+        },
         "headline_metrics": None if frozen_failure else _rates_or_none(summary.headline_metrics),
         "accuracy": {
             "meeting_count": summary.meeting_count,
@@ -435,26 +483,45 @@ def _public_resource(summary: ResourceSamplingSummary | None) -> dict[str, objec
     }
 
 
-def _public_slice_rows(reports: tuple[SliceReport, ...]) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for report in reports:
-        # Suppression happened in slices; do not serialize a row without its aggregate.
-        if report.summary is None:
-            continue
-        if report.category != "__overall__" or report.label != "__all__":
-            continue
-        metrics = _rates_or_none(report.summary.headline_metrics)
-        rows.append(
-            {
-                "category": report.category,
-                "label": report.label,
-                "meeting_count": report.meeting_count,
-                "duration_ms": report.duration_ms,
-                "preliminary": str(report.preliminary).lower(),
-                **{name: "" if metrics is None else metrics[name] for name in _METRIC_NAMES},
-            }
-        )
-    return rows
+def _public_slice_rows(
+    reports: tuple[SliceReport, ...], accuracy_summary: AccuracySummary
+) -> list[dict[str, object]]:
+    report = _require_coherent_aggregate_slice(reports, accuracy_summary)
+    if report.summary is None:
+        raise ValueError("aggregate slice must include its summary")
+    metrics = _rates_or_none(report.summary.headline_metrics)
+    return [
+        {
+            "category": report.category,
+            "label": report.label,
+            "meeting_count": report.meeting_count,
+            "duration_ms": report.duration_ms,
+            "preliminary": str(report.preliminary).lower(),
+            **{name: "" if metrics is None else metrics[name] for name in _METRIC_NAMES},
+        }
+    ]
+
+
+def _require_single_aggregate_slice(reports: tuple[SliceReport, ...]) -> SliceReport:
+    overall = [report for report in reports if report.category == "__overall__"]
+    all_label = [report for report in reports if report.label == "__all__"]
+    exact = [
+        report
+        for report in reports
+        if report.category == "__overall__" and report.label == "__all__"
+    ]
+    if len(overall) != 1 or len(all_label) != 1 or len(exact) != 1:
+        raise ValueError("slice_reports must contain exactly one aggregate slice")
+    return exact[0]
+
+
+def _require_coherent_aggregate_slice(
+    reports: tuple[SliceReport, ...], accuracy_summary: AccuracySummary
+) -> SliceReport:
+    report = _require_single_aggregate_slice(reports)
+    if report.meeting_count != accuracy_summary.meeting_count or report.summary != accuracy_summary:
+        raise ValueError("aggregate slice must match accuracy summary")
+    return report
 
 
 def _json_bytes(payload: object) -> bytes:
@@ -474,12 +541,38 @@ def _csv_bytes(rows: list[dict[str, object]]) -> bytes:
 
 
 def _markdown_bytes(summary: dict[str, object]) -> bytes:
-    headline = "not_available" if summary["headline_metrics"] is None else "available"
-    status = summary["run"]["status"]  # type: ignore[index]
-    return (
-        f"# VietMeet benchmark report\nstatus: {status}\nheadline_metrics: {headline}\n"
-        "slice_publication: not_available/public_slice_taxonomy_not_versioned\n"
-    ).encode()
+    run = summary["run"]
+    accuracy = summary["accuracy"]
+    headline = summary["headline_metrics"]
+    publication = summary["slice_publication"]
+    assert isinstance(run, dict)
+    assert isinstance(accuracy, dict)
+    assert headline is None or isinstance(headline, dict)
+    assert isinstance(publication, dict)
+    availability = "not_available" if headline is None else "available"
+    metric_lines = [
+        f"{name}: {_markdown_metric(None if headline is None else headline[name])}"
+        for name in _METRIC_NAMES
+    ]
+    lines = [
+        "# VietMeet benchmark report",
+        f"schema_version: {summary['schema_version']}",
+        f"dataset_hash: {run['dataset_hash']}",
+        f"config_hash: {run['config_hash']}",
+        f"status: {run['status']}",
+        f"meeting_count: {accuracy['meeting_count']}",
+        f"frozen_failures: {accuracy['frozen_failures']}",
+        f"headline_metrics: {availability}",
+        *metric_lines,
+        f"slice_publication: {publication['status']}/{publication['reason']}",
+    ]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _markdown_metric(value: object) -> str:
+    if value is None:
+        return "not_available"
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
 def _artifact(relative_path: PurePosixPath, data: bytes, scope: str) -> ArtifactRecord:
@@ -501,17 +594,226 @@ def _is_link_or_reparse(path: Path) -> bool:
     )
 
 
-def _prepare_public_root(output_root: Path) -> Path:
+def _prepare_public_destination(
+    output_root: Path,
+) -> tuple[Path, _PublicRootAnchor, _PublicRootAnchor | None]:
     if not isinstance(output_root, Path):
         raise TypeError("output_root must be a Path")
     _assert_no_public_links(output_root)
-    if output_root.exists() and _is_link_or_reparse(output_root):
-        raise ValueError("public output root must not be a link or reparse point")
-    output_root.mkdir(parents=True, exist_ok=True)
-    _assert_no_public_links(output_root)
-    if not output_root.is_dir() or _is_link_or_reparse(output_root):
-        raise ValueError("public output root must be a regular directory")
-    return output_root.resolve(strict=True)
+    absolute = output_root.absolute()
+    absolute.parent.mkdir(parents=True, exist_ok=True)
+    _assert_no_public_links(absolute.parent)
+    parent = absolute.parent.resolve(strict=True)
+    root = parent / absolute.name
+    parent_anchor = _capture_public_root_anchor(parent)
+    root_anchor: _PublicRootAnchor | None = None
+    if os.path.lexists(root):
+        if _is_link_or_reparse(root) or not root.is_dir():
+            raise ValueError("public output root must be a regular directory")
+        root_anchor = _assert_safe_public_tree(root)
+    if not _verify_public_root_anchor(parent_anchor):
+        raise ValueError("public output root changed")
+    return root, parent_anchor, root_anchor
+
+
+def _assert_safe_public_tree(
+    root: Path, expected_anchor: _PublicRootAnchor | None = None
+) -> _PublicRootAnchor:
+    anchor = expected_anchor or _existing_public_root(root)
+    if not _verify_public_root_anchor(anchor):
+        raise ValueError("public output root changed")
+    try:
+        paths = _walk_public_files(root)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("public output root is unavailable") from None
+    if not _verify_public_root_anchor(anchor):
+        raise ValueError("public output root changed")
+    for path in paths:
+        try:
+            if _is_link_or_reparse(path):
+                raise ValueError("public output root tree must not contain a link or reparse point")
+        except OSError:
+            raise ValueError("public output root is unavailable") from None
+    if not _verify_public_root_anchor(anchor):
+        raise ValueError("public output root changed")
+    return anchor
+
+
+def _create_public_sibling(
+    root: Path, purpose: str, parent_anchor: _PublicRootAnchor
+) -> _OwnedPublicDirectory:
+    for _ in range(8):
+        if not _verify_public_root_anchor(parent_anchor):
+            raise ValueError("public output root changed")
+        candidate = root.parent / f".{root.name}.{purpose}-{uuid.uuid4().hex}"
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        owned: _OwnedPublicDirectory | None = None
+        try:
+            identity = _public_path_identity(candidate)
+            owned = _OwnedPublicDirectory(candidate, identity, parent_anchor)
+            if not _verify_owned_public_directory(owned):
+                raise ValueError("public output staging is unsafe")
+            return owned
+        except (OSError, RuntimeError, ValueError):
+            if owned is not None:
+                _remove_owned_public_tree(owned)
+            raise ValueError("public output staging is unsafe") from None
+    raise ValueError("public output staging is unavailable")
+
+
+def _unused_public_sibling(root: Path, purpose: str) -> Path:
+    for _ in range(8):
+        candidate = root.parent / f".{root.name}.{purpose}-{uuid.uuid4().hex}"
+        if not os.path.lexists(candidate):
+            return candidate
+    raise ValueError("public output staging is unavailable")
+
+
+def _publish_staged_public_bundle(
+    staging: _OwnedPublicDirectory,
+    root: Path,
+    parent_anchor: _PublicRootAnchor,
+    previous_root_anchor: _PublicRootAnchor | None,
+) -> dict[str, bytes]:
+    backup: _OwnedPublicDirectory | None = None
+    installed: _OwnedPublicDirectory | None = None
+    committed = False
+    try:
+        if not _verify_owned_public_directory(staging):
+            raise ValueError("public output staging changed")
+        _assert_safe_public_tree(staging.path)
+        if previous_root_anchor is None:
+            if os.path.lexists(root):
+                raise ValueError("public output root changed")
+        else:
+            _assert_safe_public_tree(root, previous_root_anchor)
+            old_identity = _public_path_identity(root)
+            backup_path = _unused_public_sibling(root, "backup")
+            if not _verify_public_root_anchor(parent_anchor):
+                raise ValueError("public output root changed")
+            os.replace(root, backup_path)
+            backup = _OwnedPublicDirectory(backup_path, old_identity, parent_anchor)
+            if not _verify_owned_public_directory(backup):
+                raise ValueError("public bundle backup changed")
+        if not _verify_owned_public_directory(staging) or os.path.lexists(root):
+            raise ValueError("public output staging changed")
+        os.replace(staging.path, root)
+        installed = _OwnedPublicDirectory(root, staging.identity, parent_anchor)
+        if not _verify_owned_public_directory(installed):
+            raise ValueError("installed public generation changed")
+        installed_anchor = _capture_public_root_anchor(root)
+        if not _verify_owned_public_directory(installed):
+            raise ValueError("installed public generation changed")
+        installed_files = _read_installed_public_bundle(installed, installed_anchor)
+        committed = True
+        if backup is not None and not _remove_owned_public_tree(backup):
+            raise ValueError("public bundle cleanup failed")
+        backup = None
+        return installed_files
+    except (OSError, RuntimeError, ValueError):
+        if committed:
+            raise ValueError("public bundle cleanup failed") from None
+        if not _rollback_public_bundle(staging, installed, backup, root, parent_anchor):
+            raise ValueError("public bundle publication rollback failed") from None
+        raise ValueError("public bundle publication failed") from None
+
+
+def _rollback_public_bundle(
+    staging: _OwnedPublicDirectory,
+    installed: _OwnedPublicDirectory | None,
+    backup: _OwnedPublicDirectory | None,
+    root: Path,
+    parent_anchor: _PublicRootAnchor,
+) -> bool:
+    try:
+        recovery_staging = staging
+        if installed is not None:
+            if (
+                not _verify_owned_public_directory(installed)
+                or os.path.lexists(staging.path)
+                or not _verify_public_root_anchor(parent_anchor)
+            ):
+                return False
+            os.replace(root, staging.path)
+            recovery_staging = _OwnedPublicDirectory(
+                staging.path, installed.identity, parent_anchor
+            )
+            if not _verify_owned_public_directory(recovery_staging):
+                return False
+        if backup is not None:
+            if (
+                os.path.lexists(root)
+                or not _verify_owned_public_directory(backup)
+                or not _verify_public_root_anchor(parent_anchor)
+            ):
+                return False
+            os.replace(backup.path, root)
+            restored = _OwnedPublicDirectory(root, backup.identity, parent_anchor)
+            if not _verify_owned_public_directory(restored):
+                return False
+        if os.path.lexists(recovery_staging.path):
+            return _remove_owned_public_tree(recovery_staging)
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _verify_owned_public_directory(owned: _OwnedPublicDirectory) -> bool:
+    try:
+        return (
+            owned.path.parent == owned.parent_anchor.root
+            and _verify_public_root_anchor(owned.parent_anchor)
+            and os.path.lexists(owned.path)
+            and not _is_link_or_reparse(owned.path)
+            and owned.path.is_dir()
+            and _public_path_identity(owned.path) == owned.identity
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _remove_owned_public_tree(owned: _OwnedPublicDirectory) -> bool:
+    if not _verify_owned_public_directory(owned):
+        return False
+    try:
+        shutil.rmtree(owned.path)
+        return not os.path.lexists(owned.path)
+    except OSError:
+        return False
+
+
+def _read_installed_public_bundle(
+    installed: _OwnedPublicDirectory, installed_anchor: _PublicRootAnchor
+) -> dict[str, bytes]:
+    if not _verify_owned_public_directory(installed) or validate_public_artifacts(installed.path):
+        raise ValueError("published public report is invalid")
+    try:
+        paths = _walk_public_files(installed.path)
+        relative_names = {path.relative_to(installed.path).as_posix() for path in paths}
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("published public report is invalid") from None
+    if relative_names != _PUBLIC_FILES or not _verify_owned_public_directory(installed):
+        raise ValueError("published public report is invalid")
+    contents = {
+        name: _read_verified_public(installed.path / name, installed_anchor)
+        for name in _PUBLIC_FILES
+    }
+    summary, summary_issues = _parse_public_summary(contents["summary.json"])
+    row, slice_issues = _parse_public_slice(contents["slices.csv"])
+    if (
+        summary_issues
+        or summary is None
+        or slice_issues
+        or row is None
+        or not _valid_slice_summary_relation(row, summary)
+        or contents["report.md"] != _markdown_bytes(summary)
+        or not _verify_owned_public_directory(installed)
+    ):
+        raise ValueError("published public report is invalid")
+    return contents
 
 
 def _existing_public_root(output_root: Path) -> _PublicRootAnchor:
@@ -553,7 +855,7 @@ def _assert_no_public_links(path: Path) -> None:
     absolute = path.absolute()
     for component in [*reversed(absolute.parents), absolute]:
         try:
-            if component.exists() and _is_link_or_reparse(component):
+            if os.path.lexists(component) and _is_link_or_reparse(component):
                 raise ValueError("public output root must not contain a link or reparse point")
         except OSError:
             raise ValueError("public output root is unavailable") from None
@@ -686,15 +988,17 @@ def _walk_public_files(root: Path) -> list[Path]:
     return files
 
 
-def _validate_summary(content: bytes) -> tuple[ValidationIssue, ...]:
+def _parse_public_summary(
+    content: bytes,
+) -> tuple[dict[str, object] | None, tuple[ValidationIssue, ...]]:
     try:
         payload = json.loads(content.decode("utf-8"), object_pairs_hook=_reject_duplicate_json_keys)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return (ValidationIssue("invalid_json", "summary.json"),)
+        return None, (ValidationIssue("invalid_json", "summary.json"),)
     if not isinstance(payload, dict):
-        return (ValidationIssue("invalid_public_schema", "summary.json"),)
+        return None, (ValidationIssue("invalid_public_schema", "summary.json"),)
     if _contains_private_field(payload):
-        return (ValidationIssue("forbidden_private_field", "summary.json"),)
+        return None, (ValidationIssue("forbidden_private_field", "summary.json"),)
     allowed = {
         "schema_version",
         "run",
@@ -706,7 +1010,7 @@ def _validate_summary(content: bytes) -> tuple[ValidationIssue, ...]:
     }
     unknown = _unknown_or_private_keys(payload, allowed)
     if unknown:
-        return (ValidationIssue(unknown, "summary.json"),)
+        return None, (ValidationIssue(unknown, "summary.json"),)
     try:
         valid = (
             payload["schema_version"] == _PUBLIC_SCHEMA_VERSION
@@ -722,7 +1026,9 @@ def _validate_summary(content: bytes) -> tuple[ValidationIssue, ...]:
         )
     except (KeyError, TypeError):
         valid = False
-    return () if valid else (ValidationIssue("invalid_public_schema", "summary.json"),)
+    if not valid:
+        return None, (ValidationIssue("invalid_public_schema", "summary.json"),)
+    return payload, ()
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -758,12 +1064,17 @@ def _contains_private_field(value: object) -> bool:
 
 
 def _valid_run(value: object) -> bool:
-    if _unknown_or_private_keys(value, {"status"}):
+    if _unknown_or_private_keys(value, {"status", "dataset_hash", "config_hash"}):
         return False
-    return isinstance(value, dict) and value.get("status") in {
-        RunState.COMPLETED.value,
-        RunState.COMPLETED_WITH_FAILURES.value,
-    }
+    return (
+        isinstance(value, dict)
+        and set(value) == {"status", "dataset_hash", "config_hash"}
+        and value["status"] in {RunState.COMPLETED.value, RunState.COMPLETED_WITH_FAILURES.value}
+        and isinstance(value["dataset_hash"], str)
+        and _SHA256_IDENTITY.fullmatch(value["dataset_hash"]) is not None
+        and isinstance(value["config_hash"], str)
+        and _SHA256_IDENTITY.fullmatch(value["config_hash"]) is not None
+    )
 
 
 def _valid_rates(value: object, *, allow_none: bool = False) -> bool:
@@ -925,24 +1236,48 @@ def _nonnegative_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _validate_slices(content: bytes) -> tuple[ValidationIssue, ...]:
+def _parse_public_slice(
+    content: bytes,
+) -> tuple[dict[str, str] | None, tuple[ValidationIssue, ...]]:
     try:
         from io import StringIO
 
         reader = csv.reader(StringIO(content.decode("utf-8"), newline=""), strict=True)
         header = next(reader, None)
         if header != list(_SLICE_COLUMNS) or len(header) != len(set(header)):
-            return (ValidationIssue("invalid_csv", "slices.csv"),)
+            return None, (ValidationIssue("invalid_csv", "slices.csv"),)
         rows = list(reader)
     except (UnicodeDecodeError, csv.Error, ValueError, OverflowError):
-        return (ValidationIssue("invalid_csv", "slices.csv"),)
-    for row in rows:
-        if len(row) != len(_SLICE_COLUMNS) or any(_formula_cell(value) for value in row):
-            return (ValidationIssue("invalid_csv", "slices.csv"),)
-        values = dict(zip(_SLICE_COLUMNS, row, strict=True))
-        if not _valid_slice_row(values):
-            return (ValidationIssue("invalid_csv", "slices.csv"),)
-    return ()
+        return None, (ValidationIssue("invalid_csv", "slices.csv"),)
+    if len(rows) != 1:
+        return None, (ValidationIssue("invalid_csv", "slices.csv"),)
+    row = rows[0]
+    if len(row) != len(_SLICE_COLUMNS) or any(_formula_cell(value) for value in row):
+        return None, (ValidationIssue("invalid_csv", "slices.csv"),)
+    values = dict(zip(_SLICE_COLUMNS, row, strict=True))
+    if not _valid_slice_row(values):
+        return None, (ValidationIssue("invalid_csv", "slices.csv"),)
+    return values, ()
+
+
+def _valid_slice_summary_relation(row: Mapping[str, str], summary: Mapping[str, object]) -> bool:
+    accuracy = summary.get("accuracy")
+    headline = summary.get("headline_metrics")
+    try:
+        meeting_count = int(row["meeting_count"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    if not isinstance(accuracy, dict) or meeting_count != accuracy.get("meeting_count"):
+        return False
+    metrics = [row[name] for name in _METRIC_NAMES]
+    if headline is None:
+        return all(value == "" for value in metrics)
+    if not isinstance(headline, dict) or any(value == "" for value in metrics):
+        return False
+    try:
+        return all(float(row[name]) == float(headline[name]) for name in _METRIC_NAMES)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
 
 
 def _formula_cell(value: str) -> bool:
@@ -973,13 +1308,28 @@ def _validate_markdown(content: bytes) -> tuple[ValidationIssue, ...]:
     except UnicodeDecodeError:
         return (ValidationIssue("invalid_markdown", "report.md"),)
     lines = text.splitlines()
-    if len(lines) != 4 or lines[0] != "# VietMeet benchmark report":
-        return (ValidationIssue("invalid_markdown", "report.md"),)
-    if lines[1] not in {f"status: {item.value}" for item in RunState} or lines[2] not in {
-        "headline_metrics: available",
-        "headline_metrics: not_available",
-    }:
-        return (ValidationIssue("invalid_markdown", "report.md"),)
-    if lines[3] != "slice_publication: not_available/public_slice_taxonomy_not_versioned":
+    prefixes = (
+        "# VietMeet benchmark report",
+        "schema_version: ",
+        "dataset_hash: ",
+        "config_hash: ",
+        "status: ",
+        "meeting_count: ",
+        "frozen_failures: ",
+        "headline_metrics: ",
+        "normalized_wer: ",
+        "normalized_cer: ",
+        "semantic_normalized_wer: ",
+        "semantic_normalized_cer: ",
+        "slice_publication: ",
+    )
+    if (
+        len(lines) != len(prefixes)
+        or lines[0] != prefixes[0]
+        or any(
+            not line.startswith(prefix)
+            for line, prefix in zip(lines[1:], prefixes[1:], strict=True)
+        )
+    ):
         return (ValidationIssue("invalid_markdown", "report.md"),)
     return ()
