@@ -7,6 +7,7 @@ import {
   TranscriptLoadingState,
 } from "./components/ResultStates";
 import { TranscriptPanel } from "./components/TranscriptPanel";
+import { ThemeToggle } from "./components/ThemeToggle";
 import { UploadPanel } from "./components/UploadPanel";
 import { useTranscriptionJob } from "./hooks/useTranscriptionJob";
 
@@ -50,7 +51,10 @@ export function App() {
           <span className="wordmark__name">VIETMEET</span>
           <span className="wordmark__descriptor">Vietnamese STT</span>
         </a>
-        <span className="environment-label">MVP cục bộ</span>
+        <div className="header-actions">
+          <span className="environment-label">MVP cục bộ</span>
+          <ThemeToggle />
+        </div>
       </header>
 
       <main>
