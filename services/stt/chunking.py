@@ -387,12 +387,6 @@ def _merge_absolute_candidates(
         )
     )
 
-    previous_end: float | None = None
-    for segment in retained:
-        if previous_end is not None and segment.end_time < previous_end:
-            raise ChunkMergeError("merged segment end timestamps must not decrease")
-        previous_end = segment.end_time
-
     conflicts: list[SegmentOverlapConflict] = []
     for index, left in enumerate(retained):
         for right in retained[index + 1 :]:
@@ -412,6 +406,16 @@ def _merge_absolute_candidates(
                 )
     if conflicts:
         raise AmbiguousSegmentOverlapError(conflicts)
+
+    # A cross-chunk overlap can naturally produce a later-starting segment whose
+    # end precedes the previous candidate's end. Classify material overlaps first
+    # so the caller can reconcile their implicated ownership seam instead of
+    # collapsing the recoverable conflict into a generic monotonicity failure.
+    previous_end: float | None = None
+    for segment in retained:
+        if previous_end is not None and segment.end_time < previous_end:
+            raise ChunkMergeError("merged segment end timestamps must not decrease")
+        previous_end = segment.end_time
 
     return tuple(
         TranscriptSegment(
@@ -550,6 +554,18 @@ def _intersects_band(
     return candidate.start_time < band.end_seconds and candidate.end_time > band.start_seconds
 
 
+def _secondary_replaces_primary(
+    primary: AbsoluteRawTranscriptSegment,
+    secondary: AbsoluteRawTranscriptSegment,
+) -> bool:
+    overlap = _interval_overlap(primary, secondary)
+    if overlap <= TIMESTAMP_COMPARISON_EPSILON_SECONDS:
+        return False
+    if primary.text.casefold() == secondary.text.casefold():
+        return True
+    return overlap > (TIMESTAMP_OVERLAP_TOLERANCE_SECONDS + TIMESTAMP_COMPARISON_EPSILON_SECONDS)
+
+
 def merge_reconciled_chunk_segments(
     primary_results: Iterable[ChunkTranscriptionResult],
     *,
@@ -572,21 +588,33 @@ def merge_reconciled_chunk_segments(
     primary_candidates = _remove_overlapping_exact_duplicates(
         _absolute_candidates(captured_primary, duration_seconds)
     )
-    removed = tuple(
+    conflict_participants = tuple(
         candidate
         for candidate in primary_candidates
         if _candidate_identity(candidate) in participant_identities
         and any(_intersects_band(candidate, band) for band in captured_bands)
     )
-    removed_identities = {_candidate_identity(candidate) for candidate in removed}
-    if removed_identities != participant_identities:
+    mapped_participant_identities = {
+        _candidate_identity(candidate) for candidate in conflict_participants
+    }
+    if mapped_participant_identities != participant_identities:
         raise ChunkMergeError("conflict participant mapping is incomplete")
+    inserted = tuple(_absolute_candidates(captured_secondary, duration_seconds))
+    removed_identities = participant_identities | {
+        _candidate_identity(primary)
+        for primary in primary_candidates
+        if any(_secondary_replaces_primary(primary, secondary) for secondary in inserted)
+    }
+    removed = tuple(
+        candidate
+        for candidate in primary_candidates
+        if _candidate_identity(candidate) in removed_identities
+    )
     retained_primary = [
         candidate
         for candidate in primary_candidates
         if _candidate_identity(candidate) not in removed_identities
     ]
-    inserted = tuple(_absolute_candidates(captured_secondary, duration_seconds))
     segments = _merge_absolute_candidates(
         [*retained_primary, *inserted],
         seams=_window_seams((*captured_primary, *captured_secondary)),

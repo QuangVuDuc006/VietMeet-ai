@@ -41,8 +41,9 @@ MAX_SEGMENT_TEXT_LENGTH = 10_000
 # overrun is eligible for clamping; larger overruns remain invalid model output.
 DURATION_TOLERANCE_SECONDS = 0.5
 # Chunk WAV frame counts are authoritative, but faster-whisper can report a final
-# padded segment end up to one second beyond an otherwise exact decode window.
-CHUNK_END_OVERRUN_TOLERANCE_SECONDS = 1.0
+# padded segment end beyond an otherwise exact decode window. Keep this bounded to
+# the final non-empty segment and clamp it to the authoritative frame boundary.
+CHUNK_END_OVERRUN_TOLERANCE_SECONDS = 2.0
 # Adjacent decoded segments can overlap by a few timestamp quanta. Preserve their
 # model order while rejecting overlaps large enough to make the timeline ambiguous.
 TIMESTAMP_OVERLAP_TOLERANCE_SECONDS = 0.1
@@ -1779,6 +1780,7 @@ class SpeechToTextService:
                 if not within_tolerance:
                     self._reject_result(
                         rule="end_beyond_duration_tolerance",
+                        duration_tolerance_seconds=effective_tolerance_seconds,
                         **diagnostic,
                     )
                 if duration_seconds <= start:
@@ -1864,6 +1866,7 @@ class SpeechToTextService:
         previous_start: float | None = None,
         previous_end: float | None = None,
         audio_duration: float | None = None,
+        duration_tolerance_seconds: float = DURATION_TOLERANCE_SECONDS,
         raw_text_length: int | None = None,
         normalized_text_length: int | None = None,
     ) -> NoReturn:
@@ -1875,6 +1878,7 @@ class SpeechToTextService:
             previous_start=previous_start,
             previous_end=previous_end,
             audio_duration=audio_duration,
+            duration_tolerance_seconds=duration_tolerance_seconds,
             raw_text_length=raw_text_length,
             normalized_text_length=normalized_text_length,
         )
@@ -1890,6 +1894,7 @@ class SpeechToTextService:
         previous_start: float | None = None,
         previous_end: float | None = None,
         audio_duration: float | None = None,
+        duration_tolerance_seconds: float = DURATION_TOLERANCE_SECONDS,
         raw_text_length: int | None = None,
         normalized_text_length: int | None = None,
     ) -> None:
@@ -1908,7 +1913,7 @@ class SpeechToTextService:
             previous_start,
             previous_end,
             audio_duration,
-            DURATION_TOLERANCE_SECONDS,
+            duration_tolerance_seconds,
             raw_text_length,
             normalized_text_length,
             rule,

@@ -1055,7 +1055,7 @@ def test_first_secondary_crop_failure_retains_every_planned_interval(
     )
 
 
-def test_remaining_ambiguity_after_reconciliation_fails_once_with_stable_rule(
+def test_secondary_reconciliation_replaces_newly_overlapping_primary_context(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1080,15 +1080,18 @@ def test_remaining_ambiguity_after_reconciliation_fails_once_with_stable_rule(
     model = WindowModel(outputs)
     stt = service(model, max_chunk_seconds=2.0, overlap_seconds=1.0)
 
-    with pytest.raises(InvalidTranscriptionResultError) as caught:
-        stt.transcribe(write_wav(tmp_path / "still-ambiguous.wav", 3.0), 3.0)
+    result = stt.transcribe(write_wav(tmp_path / "expanded-reconciliation.wav", 3.0), 3.0)
 
-    assert caught.value.validation_rule == "chunk_seam_reconciliation_ambiguous"
+    assert [segment.text for segment in result.segments] == ["secondary"]
     assert len(model.calls) == 3
     diagnostics = stt.last_seam_reconciliation_diagnostics
     assert diagnostics is not None
-    assert diagnostics.succeeded is False
-    assert diagnostics.failure_reason == "secondary_merge_ambiguous"
+    assert diagnostics.succeeded is True
+    assert diagnostics.failure_reason is None
+    assert {
+        (candidate.chunk_sequence_number, candidate.source_sequence_number)
+        for candidate in diagnostics.removed_primary_candidates
+    } == {(0, 0), (0, 1), (1, 0)}
 
 
 def test_one_combined_secondary_region_replaces_segment_spanning_two_seams(

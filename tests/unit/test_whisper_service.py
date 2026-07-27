@@ -606,10 +606,11 @@ def test_chunking_never_processes_replacement_path_after_wav_reader_is_open(
     [
         pytest.param(1.0, False, id="no-overrun"),
         pytest.param(1.75, True, id="below-one-second"),
-        pytest.param(2.0, True, id="exactly-one-second"),
+        pytest.param(2.7, True, id="production-regression-1.7-second-overrun"),
+        pytest.param(3.0, True, id="exactly-two-seconds"),
     ],
 )
-def test_chunk_timestamp_end_overrun_up_to_one_second_is_clamped_with_diagnostics(
+def test_chunk_timestamp_end_overrun_up_to_two_seconds_is_clamped_with_diagnostics(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
     raw_end: float,
@@ -637,11 +638,11 @@ def test_chunk_timestamp_end_overrun_up_to_one_second_is_clamped_with_diagnostic
         assert "clamped=True" in boundary_logs[-1]
 
 
-def test_chunk_timestamp_end_overrun_above_one_second_is_rejected_with_diagnostics(
+def test_chunk_timestamp_end_overrun_above_two_seconds_is_rejected_with_diagnostics(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    model = FakeModel([SimpleNamespace(start=0.8, end=2.0001, text="final")])
+    model = FakeModel([SimpleNamespace(start=0.8, end=3.0001, text="final")])
     service = make_service(
         model,
         chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
@@ -657,20 +658,24 @@ def test_chunk_timestamp_end_overrun_above_one_second_is_rejected_with_diagnosti
     boundary_log = next(
         message for message in caplog.messages if "Chunk timestamp boundary" in message
     )
-    assert "raw_end_seconds=2.0001" in boundary_log
+    assert "raw_end_seconds=3.0001" in boundary_log
     assert "authoritative_boundary_seconds=1.0" in boundary_log
-    assert "overrun_seconds=1.0001" in boundary_log
+    assert "overrun_seconds=2.0001" in boundary_log
     assert "clamped=False" in boundary_log
+    invalid_result_log = next(
+        message for message in caplog.messages if "Invalid transcription result" in message
+    )
+    assert "duration_tolerance_seconds=2.0" in invalid_result_log
 
 
-def test_chunk_exact_one_second_overrun_accepts_frame_derived_float_boundary(
+def test_chunk_exact_two_second_overrun_accepts_frame_derived_float_boundary(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     frame_count = 55_490
     authoritative_duration = frame_count / 16_000
-    raw_end = authoritative_duration + 1.0
-    assert raw_end - authoritative_duration > 1.0
+    raw_end = authoritative_duration + 2.0
+    assert raw_end - authoritative_duration > 2.0
     model = FakeModel(
         [
             SimpleNamespace(
@@ -707,7 +712,7 @@ def test_chunk_end_one_ulp_above_computed_upper_boundary_is_rejected(
 ) -> None:
     frame_count = 55_490
     authoritative_duration = frame_count / 16_000
-    allowed_end = authoritative_duration + 1.0
+    allowed_end = authoritative_duration + 2.0
     raw_end = math.nextafter(allowed_end, math.inf)
     model = FakeModel(
         [

@@ -592,6 +592,57 @@ def test_reconciliation_replaces_only_conflict_participants_intersecting_bands()
     assert len(reconciled.inserted_secondary_candidates) == 1
 
 
+def test_reconciliation_secondary_decode_replaces_new_material_primary_overlap() -> None:
+    first, second = plan_chunks(
+        3.0,
+        ChunkPolicy(enabled=True, max_chunk_seconds=2.0, overlap_seconds=1.0),
+    )
+    primary = [
+        _chunk_result(first, _segment(1.1, 1.8, "short first decode", sequence=0)),
+        _chunk_result(
+            second,
+            _segment(0.4, 1.2, "expanded second decode", sequence=0),
+            _segment(1.25, 1.5, "neighboring primary", sequence=1),
+        ),
+    ]
+    with pytest.raises(AmbiguousSegmentOverlapError) as caught:
+        merge_chunk_segments(primary, duration_seconds=3.0)
+    band = plan_seam_reconciliation_bands(
+        caught.value.implicated_ownership_seams,
+        context_seconds=1.0,
+        duration_seconds=3.0,
+    )[0]
+    secondary_window = CanonicalWavWindow(
+        sequence_number=2,
+        start_seconds=band.start_seconds,
+        end_seconds=band.end_seconds,
+        ownership=OwnershipInterval(
+            band.start_seconds,
+            band.end_seconds,
+            includes_end=True,
+        ),
+    )
+
+    reconciled = merge_reconciled_chunk_segments(
+        primary,
+        conflict_error=caught.value,
+        seam_bands=(band,),
+        secondary_results=(
+            _chunk_result(
+                secondary_window,
+                _segment(0.8, 1.9, "authoritative secondary decode"),
+            ),
+        ),
+        duration_seconds=3.0,
+    )
+
+    assert [segment.text for segment in reconciled.segments] == ["authoritative secondary decode"]
+    assert {
+        (segment.chunk_sequence_number, segment.source_sequence_number)
+        for segment in reconciled.removed_primary_candidates
+    } == {(0, 0), (1, 0), (1, 1)}
+
+
 @pytest.mark.parametrize("second_start", [1.900000001, 1.9])
 def test_merge_accepts_distinct_overlap_at_or_below_timestamp_tolerance(
     second_start: float,
@@ -626,6 +677,25 @@ def test_merge_rejects_decreasing_absolute_end_across_chunks() -> None:
             ],
             duration_seconds=3.0,
         )
+
+
+def test_material_nested_cross_chunk_overlap_is_routed_to_seam_reconciliation() -> None:
+    first, second = plan_chunks(
+        3.0,
+        ChunkPolicy(enabled=True, max_chunk_seconds=2.0, overlap_seconds=1.0),
+    )
+
+    with pytest.raises(AmbiguousSegmentOverlapError) as caught:
+        merge_chunk_segments(
+            [
+                _chunk_result(first, _segment(1.0, 1.9, "expanded first decode")),
+                _chunk_result(second, _segment(0.5, 0.7, "short second decode")),
+            ],
+            duration_seconds=3.0,
+        )
+
+    assert caught.value.overlap_seconds == pytest.approx(0.2)
+    assert caught.value.implicated_ownership_seams == (1.5,)
 
 
 def test_merge_rejects_distinct_overlap_just_above_timestamp_tolerance() -> None:
