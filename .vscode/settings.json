@@ -1,0 +1,15 @@
+{
+  "files.exclude": {
+    ".agents": true,
+    ".codex": true,
+    ".superpowers": true,
+    ".worktrees": true,
+    "**/.pytest_cache": true,
+    "**/.ruff_cache": true,
+    "**/__pycache__": true,
+    "**/*.pyc": true,
+    "**/*.egg-info": true,
+    "frontend/node_modules": true,
+    "frontend/dist": true
+  }
+}

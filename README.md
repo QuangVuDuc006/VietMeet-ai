@@ -5,6 +5,8 @@ API, a durable PostgreSQL worker queue, FFmpeg preprocessing, faster-whisper VAD
 chunking, timestamped transcript persistence, a React/Vite frontend, a reproducible offline STT
 evaluation runner, SQLAlchemy, Alembic, and test/lint tooling.
 
+Vietnamese quick start: [Hướng dẫn chạy dự án](docs/guides/chay-du-an.md).
+
 The asynchronous MVP pipeline is:
 
 ```text
