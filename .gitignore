@@ -30,7 +30,11 @@ frontend/dist/
 
 # IDE and operating system files
 .idea/
-.vscode/
+.vscode/*
+!.vscode/settings.json
+.agents/
+.codex/
+.superpowers/
 .worktrees/
 .DS_Store
 Thumbs.db
