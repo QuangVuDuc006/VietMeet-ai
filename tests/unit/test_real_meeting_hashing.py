@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from evaluation.real_meeting.hashing import (
+from vietmeet.evaluation.real_meeting.hashing import (
     DatasetClosure,
     ModelIdentity,
     build_config_hash,
@@ -18,7 +18,7 @@ from evaluation.real_meeting.hashing import (
     hash_file_inventory,
     sha256_bytes,
 )
-from evaluation.real_meeting.schema import BenchmarkConfig, DatasetRecord
+from vietmeet.evaluation.real_meeting.schema import BenchmarkConfig, DatasetRecord
 
 
 def _descriptor(**changes: object) -> DatasetRecord:

@@ -1,13 +1,13 @@
 import jiwer
 import pytest
 
-from evaluation.real_meeting.seam_metrics import (
+from vietmeet.evaluation.real_meeting.seam_metrics import (
     TimedToken,
     calculate_seam_metrics,
     ownership_seams,
 )
-from services.stt.chunking import plan_wav_chunks
-from services.stt.contracts import ChunkPolicy
+from vietmeet.stt.chunking import plan_wav_chunks
+from vietmeet.stt.contracts import ChunkPolicy
 
 
 def _token(text: str, midpoint_ms: int) -> TimedToken:

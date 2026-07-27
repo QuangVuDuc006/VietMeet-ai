@@ -8,10 +8,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+SOURCE_ROOT = PROJECT_ROOT / "src"
+if str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
-from evaluation.comparison import (  # noqa: E402
+from vietmeet.evaluation.comparison import (  # noqa: E402
     ComparisonError,
     compare_stt_runs,
     write_comparison_artifacts,

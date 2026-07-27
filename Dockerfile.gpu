@@ -34,14 +34,13 @@ RUN ldconfig /usr/local/cuda/lib64 \
 
 COPY pyproject.toml README.md ./
 COPY alembic.ini ./
-COPY apps ./apps
+COPY src ./src
+COPY benchmarks ./benchmarks
 COPY migrations ./migrations
-COPY services ./services
-COPY evaluation ./evaluation
 COPY scripts ./scripts
 
 RUN pip install --no-cache-dir .
 
 EXPOSE 8000
 
-CMD ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "vietmeet.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

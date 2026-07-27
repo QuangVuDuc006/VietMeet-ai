@@ -47,7 +47,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--audio-output-dir",
         type=Path,
-        default=Path("evaluation/datasets/stt_baseline/audio/vivos"),
+        default=Path("benchmarks/datasets/stt_baseline/audio/vivos"),
         help="Directory where selected audio files will be copied.",
     )
     parser.add_argument(

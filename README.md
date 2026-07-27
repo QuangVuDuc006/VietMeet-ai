@@ -6,6 +6,7 @@ chunking, timestamped transcript persistence, a React/Vite frontend, a reproduci
 evaluation runner, SQLAlchemy, Alembic, and test/lint tooling.
 
 Vietnamese quick start: [Hướng dẫn chạy dự án](docs/guides/chay-du-an.md).
+Repository conventions: [repository layout](docs/architecture/repository-layout.md).
 
 The asynchronous MVP pipeline is:
 
@@ -57,7 +58,7 @@ python -m pip install -e ".[dev]"
 Copy-Item .env.example .env
 docker compose up -d db
 alembic upgrade head
-uvicorn apps.api.main:app --reload
+uvicorn vietmeet.api.main:app --reload
 ```
 
 In a second terminal, start the single local worker:
@@ -224,18 +225,18 @@ uses same-origin requests; explicit local Vite origins are the only default CORS
 
 ## Offline STT evaluation
 
-Task 6 adds a persistence-free evaluator under `evaluation/`. It calls the same lazy
+Task 6 adds a persistence-free evaluator under `src/vietmeet/evaluation/`. It calls the same lazy
 `SpeechToTextService` model adapter as production, but reads raw model segments so timestamp
 integrity can be reported without clamping or repair. It does not create meetings, jobs, or
 transcript rows. VAD and word timestamps remain disabled.
 
 Dataset annotation and setup instructions are in
-`evaluation/datasets/stt_baseline/README.md`. No real audio or reference transcript is bundled.
+`benchmarks/datasets/stt_baseline/README.md`. No real audio or reference transcript is bundled.
 After creating and validating the held-out dataset, run the stable GPU configuration with:
 
 ```powershell
 python scripts/evaluate_stt.py `
-  --manifest evaluation/datasets/stt_baseline/manifest.jsonl `
+  --manifest benchmarks/datasets/stt_baseline/manifest.jsonl `
   --model-size base `
   --device cuda `
   --compute-type float16 `

@@ -10,7 +10,7 @@ transcription quality.
 ## Dataset construction
 
 The benchmark uses the VIVOS test split, which contains clean read speech. The final manifest is
-`evaluation/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`, identified in the report as
+`benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`, identified in the report as
 dataset version `vivos-100-seed42-v4`.
 
 - 100 samples
@@ -86,7 +86,7 @@ service with this command:
 
 ```powershell
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec api python scripts/evaluate_stt.py `
-  --manifest evaluation/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl `
+  --manifest benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl `
   --model-size small `
   --device cuda `
   --compute-type float16 `

@@ -1,6 +1,6 @@
 import pytest
 
-from evaluation.metrics import (
+from vietmeet.evaluation.metrics import (
     NormalizedTextPair,
     calculate_corpus_metrics,
     calculate_pair_metrics,

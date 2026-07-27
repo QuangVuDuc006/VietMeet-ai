@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 
-import services.stt.whisper_service as whisper_service_module
-from services.stt.chunking import MAX_PLANNED_WINDOWS, plan_wav_chunks
-from services.stt.contracts import ChunkPolicy, TranscriptionOutcome, VadPolicy
-from services.stt.whisper_service import (
+import vietmeet.stt.whisper_service as whisper_service_module
+from vietmeet.stt.chunking import MAX_PLANNED_WINDOWS, plan_wav_chunks
+from vietmeet.stt.contracts import ChunkPolicy, TranscriptionOutcome, VadPolicy
+from vietmeet.stt.whisper_service import (
     EmptyTranscriptionError,
     InvalidTranscriptionResultError,
     SpeechToTextError,
@@ -340,7 +340,7 @@ def test_temporary_directory_creation_error_is_sanitized_before_model_or_progres
     def fail_mkdtemp(*_args: object, **_kwargs: object) -> str:
         raise OSError("private temp root and path")
 
-    monkeypatch.setattr("services.stt.whisper_service.tempfile.mkdtemp", fail_mkdtemp)
+    monkeypatch.setattr("vietmeet.stt.whisper_service.tempfile.mkdtemp", fail_mkdtemp)
     model = WindowModel()
     progress: list[tuple[int, int]] = []
 
@@ -374,7 +374,7 @@ def test_chunk_wav_storage_error_is_sanitized_and_created_directory_is_removed(
         created_directories.append(Path(directory))
         return directory
 
-    monkeypatch.setattr("services.stt.whisper_service.tempfile.mkdtemp", observed_mkdtemp)
+    monkeypatch.setattr("vietmeet.stt.whisper_service.tempfile.mkdtemp", observed_mkdtemp)
     if failure_stage == "open":
         real_wave_open = wave.open
 
@@ -383,7 +383,7 @@ def test_chunk_wav_storage_error_is_sanitized_and_created_directory_is_removed(
                 raise OSError("private chunk writer path")
             return real_wave_open(file, mode)
 
-        monkeypatch.setattr("services.stt.whisper_service.wave.open", fail_chunk_writer_open)
+        monkeypatch.setattr("vietmeet.stt.whisper_service.wave.open", fail_chunk_writer_open)
     else:
 
         def fail_writeframes(_writer: wave.Wave_write, _frames: bytes) -> None:
@@ -918,7 +918,7 @@ def test_ambiguous_seam_is_redecoded_once_without_vad_and_offsets_are_restored(
 
     model = WindowModel(outputs, inspect=inspect)
     clock = iter([0.0, 0.2, 1.0, 1.3, 2.0, 2.4, 3.0, 3.4])
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", lambda: next(clock))
     progress: list[tuple[int, int]] = []
 
     stt = service(
@@ -1300,7 +1300,7 @@ def test_inference_is_summed_and_highest_probability_wins_stable_ties(
         ),
     ]
     clock = iter([10.0, 10.2, 20.0, 20.3, 30.0, 30.4])
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", lambda: next(clock))
 
     result = service(WindowModel(outputs)).transcribe(
         write_wav(tmp_path / "long.wav", 1.0),

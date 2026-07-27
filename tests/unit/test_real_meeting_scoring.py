@@ -3,9 +3,9 @@ from dataclasses import replace
 
 import pytest
 
-from evaluation.real_meeting.reference import ScorableReference
-from evaluation.real_meeting.schema import SegmentRecord
-from evaluation.real_meeting.scoring import (
+from vietmeet.evaluation.real_meeting.reference import ScorableReference
+from vietmeet.evaluation.real_meeting.schema import SegmentRecord
+from vietmeet.evaluation.real_meeting.scoring import (
     EntitySpanPair,
     aggregate_scores,
     score_entity_spans,

@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from fastapi import status
 
-from apps.api.core.errors import APIError
-from services.audio import upload
+from vietmeet.api.core.errors import APIError
+from vietmeet.audio import upload
 
 
 class FakeProcess:

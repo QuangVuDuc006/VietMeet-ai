@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-import evaluation.runner as runner_module
-from evaluation.runner import EvaluationConfig, evaluate_stt
-from services.stt.contracts import TranscriptionOutcome
-from services.stt.whisper_service import (
+import vietmeet.evaluation.runner as runner_module
+from vietmeet.evaluation.runner import EvaluationConfig, evaluate_stt
+from vietmeet.stt.contracts import TranscriptionOutcome
+from vietmeet.stt.whisper_service import (
     RawTranscriptionResult,
     RawTranscriptSegmentResult,
     TranscriptionResult,

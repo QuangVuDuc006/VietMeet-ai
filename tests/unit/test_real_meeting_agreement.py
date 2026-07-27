@@ -4,9 +4,9 @@ import tracemalloc
 
 import pytest
 
-from evaluation.real_meeting import agreement as agreement_module
-from evaluation.real_meeting.agreement import AnnotationAgreement, compare_annotations
-from evaluation.real_meeting.schema import SegmentRecord
+from vietmeet.evaluation.real_meeting import agreement as agreement_module
+from vietmeet.evaluation.real_meeting.agreement import AnnotationAgreement, compare_annotations
+from vietmeet.evaluation.real_meeting.schema import SegmentRecord
 
 
 def _segment(

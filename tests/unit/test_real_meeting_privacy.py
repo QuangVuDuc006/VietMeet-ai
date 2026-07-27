@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evaluation.real_meeting.privacy import (
+from vietmeet.evaluation.real_meeting.privacy import (
     ConsentRegistry,
     ValidatedPrivateLocation,
     validate_private_root,
@@ -148,7 +148,7 @@ def test_capability_owned_read_compares_open_handle_identity_after_open(
     location = _location(tmp_path)
     (location.root / "safe.bin").write_bytes(b"synthetic")
     monkeypatch.setattr(
-        "evaluation.real_meeting.privacy.os.fstat",
+        "vietmeet.evaluation.real_meeting.privacy.os.fstat",
         lambda _descriptor: SimpleNamespace(st_dev=-1, st_ino=-1),
     )
 
@@ -291,7 +291,7 @@ def test_link_metadata_errors_are_safe_and_unchained(
     monkeypatch.setattr(Path, "lstat", fail_lstat)
 
     with pytest.raises(ValueError) as caught:
-        import evaluation.real_meeting.privacy as privacy
+        import vietmeet.evaluation.real_meeting.privacy as privacy
 
         privacy._is_link_or_reparse(tmp_path / "anything")
 

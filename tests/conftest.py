@@ -5,7 +5,7 @@ from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from apps.api.models import Base
+from vietmeet.api.models import Base
 
 
 @pytest.fixture

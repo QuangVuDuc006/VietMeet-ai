@@ -26,7 +26,7 @@ dist
 .env
 .env.*
 artifacts
-evaluation/datasets/stt_baseline/audio
+benchmarks/datasets/stt_baseline/audio
 frontend/node_modules
 frontend/dist
 frontend/coverage

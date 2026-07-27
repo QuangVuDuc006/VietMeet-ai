@@ -14,13 +14,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-from services.stt.contracts import (
+from vietmeet.stt.contracts import (
     ChunkPolicy,
     TranscriptionDiagnostics,
     TranscriptionOutcome,
     VadPolicy,
 )
-from services.stt.whisper_service import (
+from vietmeet.stt.whisper_service import (
     EmptyTranscriptionError,
     InvalidProcessedAudioPathError,
     InvalidTranscriptionResultError,
@@ -187,7 +187,7 @@ def test_transcription_diagnostics_are_additive_immutable_and_output_neutral(
     )
     service = make_service(model, vad_policy=VadPolicy(enabled=True))
     clock = iter([10.0, 10.25, 20.0, 20.25])
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", lambda: next(clock))
     audio = make_audio(tmp_path)
 
     inspected = service.transcribe(audio, 1.0)
@@ -241,7 +241,7 @@ def test_no_speech_publishes_direct_model_timing_without_primary_vad_recomputati
     )
     service = make_service(model, vad_policy=VadPolicy(enabled=True))
     clock = iter([30.0, 30.4])
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", lambda: next(clock))
 
     result = service.transcribe(make_audio(tmp_path), 1.0)
 
@@ -262,7 +262,7 @@ def test_failed_transcription_replaces_success_diagnostics_without_stale_evidenc
     model = FakeModel()
     service = make_service(model)
     clock = iter([1.0, 1.1, 2.0, 2.3])
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", lambda: next(clock))
     audio = make_audio(tmp_path)
     service.transcribe(audio, 1.0)
     assert service.last_transcription_diagnostics is not None
@@ -318,7 +318,7 @@ def test_concurrent_transcriptions_keep_call_local_diagnostics(
             )
 
     service = make_service(CoordinatedModel())  # type: ignore[arg-type]
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", monotonic)
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", monotonic)
     first_audio = tmp_path / "first.wav"
     second_audio = tmp_path / "second.wav"
     first_audio.write_bytes(b"synthetic first audio")
@@ -368,7 +368,7 @@ def test_reentrant_transcription_restores_outer_evidence_context(
 
     service = make_service(ReentrantModel())  # type: ignore[arg-type]
     clock = iter([1.0, 2.0, 2.25, 3.0])
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", lambda: next(clock))
 
     result = service.transcribe(outer_audio, 1.0)
 
@@ -834,7 +834,7 @@ def test_chunk_timestamp_end_overrun_up_to_two_seconds_is_clamped_with_diagnosti
         chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=2, overlap_seconds=0),
     )
 
-    with caplog.at_level(logging.INFO, logger="services.stt.whisper_service"):
+    with caplog.at_level(logging.INFO, logger="vietmeet.stt.whisper_service"):
         result = service.transcribe(make_canonical_wav(tmp_path), 1.0)
 
     assert result.segments[0].start_time == 0.8
@@ -861,7 +861,7 @@ def test_chunk_timestamp_end_overrun_above_two_seconds_is_rejected_with_diagnost
     )
 
     with (
-        caplog.at_level(logging.INFO, logger="services.stt.whisper_service"),
+        caplog.at_level(logging.INFO, logger="vietmeet.stt.whisper_service"),
         pytest.raises(InvalidTranscriptionResultError) as caught,
     ):
         service.transcribe(make_canonical_wav(tmp_path), 1.0)
@@ -902,7 +902,7 @@ def test_chunk_exact_two_second_overrun_accepts_frame_derived_float_boundary(
         chunk_policy=ChunkPolicy(enabled=True, max_chunk_seconds=4, overlap_seconds=0),
     )
 
-    with caplog.at_level(logging.INFO, logger="services.stt.whisper_service"):
+    with caplog.at_level(logging.INFO, logger="vietmeet.stt.whisper_service"):
         result = service.transcribe(
             make_canonical_wav(tmp_path, frames=frame_count),
             authoritative_duration,
@@ -941,7 +941,7 @@ def test_chunk_end_one_ulp_above_computed_upper_boundary_is_rejected(
     )
 
     with (
-        caplog.at_level(logging.INFO, logger="services.stt.whisper_service"),
+        caplog.at_level(logging.INFO, logger="vietmeet.stt.whisper_service"),
         pytest.raises(InvalidTranscriptionResultError) as caught,
     ):
         service.transcribe(
@@ -1101,7 +1101,7 @@ def test_evaluation_inference_timing_stops_before_model_info_access(
             events.append("language_probability")
             return 0.9
 
-    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", monotonic)
+    monkeypatch.setattr("vietmeet.stt.whisper_service.time.monotonic", monotonic)
     model = FakeModel(info=ObservedInfo())
 
     result = make_service(model).transcribe_for_evaluation(make_audio(tmp_path), 1.0)
@@ -1448,7 +1448,7 @@ def test_real_gpu_large_overrun_is_rejected_with_sanitized_diagnostics(
     service = make_service(model, device="cuda", compute_type="float16")
 
     with (
-        caplog.at_level(logging.WARNING, logger="services.stt.whisper_service"),
+        caplog.at_level(logging.WARNING, logger="vietmeet.stt.whisper_service"),
         pytest.raises(InvalidTranscriptionResultError) as caught,
     ):
         service.transcribe(make_audio(tmp_path), 15.072688)

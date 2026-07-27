@@ -4,9 +4,9 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from apps.api.models import Meeting, ProcessingJob, TranscriptSegment
-from services.stt.persistence import replace_transcript
-from services.stt.whisper_service import (
+from vietmeet.api.models import Meeting, ProcessingJob, TranscriptSegment
+from vietmeet.stt.persistence import replace_transcript
+from vietmeet.stt.whisper_service import (
     TranscriptionResult,
     TranscriptPersistenceError,
     TranscriptSegmentResult,

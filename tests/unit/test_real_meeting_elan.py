@@ -8,9 +8,9 @@ from pathlib import Path, PurePosixPath
 import pytest
 from scripts.import_elan_annotations import build_parser, main
 
-from evaluation.real_meeting.elan import import_eaf
-from evaluation.real_meeting.privacy import ValidatedPrivateLocation, validate_private_root
-from evaluation.real_meeting.schema import ExcerptRecord, SpeakerRecord
+from vietmeet.evaluation.real_meeting.elan import import_eaf
+from vietmeet.evaluation.real_meeting.privacy import ValidatedPrivateLocation, validate_private_root
+from vietmeet.evaluation.real_meeting.schema import ExcerptRecord, SpeakerRecord
 
 
 def _digest(data: bytes) -> str:

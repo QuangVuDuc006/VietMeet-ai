@@ -14,24 +14,25 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+SOURCE_ROOT = PROJECT_ROOT / "src"
+if str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
-from evaluation.metrics import EditStatistics  # noqa: E402
-from evaluation.real_meeting.privacy import validate_private_root  # noqa: E402
-from evaluation.real_meeting.reporting import (  # noqa: E402
+from vietmeet.evaluation.metrics import EditStatistics  # noqa: E402
+from vietmeet.evaluation.real_meeting.privacy import validate_private_root  # noqa: E402
+from vietmeet.evaluation.real_meeting.reporting import (  # noqa: E402
     BenchmarkResult,
     validate_public_artifacts,
     write_private_report,
     write_public_report,
 )
-from evaluation.real_meeting.schema import RunRecord  # noqa: E402
-from evaluation.real_meeting.scoring import (  # noqa: E402
+from vietmeet.evaluation.real_meeting.schema import RunRecord  # noqa: E402
+from vietmeet.evaluation.real_meeting.scoring import (  # noqa: E402
     AccuracyRates,
     AccuracySummary,
     ErrorAnalysis,
 )
-from evaluation.real_meeting.slices import SliceReport  # noqa: E402
+from vietmeet.evaluation.real_meeting.slices import SliceReport  # noqa: E402
 
 
 class _CliParseError(Exception):

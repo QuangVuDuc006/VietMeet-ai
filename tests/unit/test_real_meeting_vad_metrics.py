@@ -1,11 +1,11 @@
 import pytest
 
-from evaluation.real_meeting.vad_metrics import (
+from vietmeet.evaluation.real_meeting.vad_metrics import (
     TimeInterval,
     calculate_vad_metrics,
     merge_intervals,
 )
-from services.stt.contracts import TranscriptionOutcome
+from vietmeet.stt.contracts import TranscriptionOutcome
 
 
 def test_merge_intervals_unions_overlapping_touching_and_cross_speaker_regions() -> None:

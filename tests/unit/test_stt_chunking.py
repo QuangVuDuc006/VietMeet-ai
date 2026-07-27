@@ -2,7 +2,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from services.stt.chunking import (
+from vietmeet.stt.chunking import (
     MAX_PLANNED_WINDOWS,
     AmbiguousSegmentOverlapError,
     ChunkMergeError,
@@ -13,7 +13,7 @@ from services.stt.chunking import (
     plan_wav_chunks,
     plan_wav_seam_reconciliation_bands,
 )
-from services.stt.contracts import (
+from vietmeet.stt.contracts import (
     CANONICAL_WAV_FRAME_SECONDS,
     CanonicalWavChunkPlan,
     CanonicalWavWindow,

@@ -2,7 +2,7 @@ import copy
 import json
 from pathlib import Path
 
-from evaluation.artifacts import build_report, write_run_artifacts
+from vietmeet.evaluation.artifacts import build_report, write_run_artifacts
 
 
 def _config() -> dict[str, object]:

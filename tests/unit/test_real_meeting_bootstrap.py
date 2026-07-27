@@ -2,11 +2,11 @@ import random
 
 import pytest
 
-from evaluation.normalization import normalize_punctuation, normalize_semantic_numbers
-from evaluation.real_meeting.bootstrap import cluster_bootstrap
-from evaluation.real_meeting.reference import ScorableReference
-from evaluation.real_meeting.schema import SegmentRecord
-from evaluation.real_meeting.scoring import score_meeting
+from vietmeet.evaluation.normalization import normalize_punctuation, normalize_semantic_numbers
+from vietmeet.evaluation.real_meeting.bootstrap import cluster_bootstrap
+from vietmeet.evaluation.real_meeting.reference import ScorableReference
+from vietmeet.evaluation.real_meeting.schema import SegmentRecord
+from vietmeet.evaluation.real_meeting.scoring import score_meeting
 
 
 def _score(meeting_id: str, reference_text: str, hypothesis: str):

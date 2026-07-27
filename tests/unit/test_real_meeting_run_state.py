@@ -9,15 +9,17 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from evaluation.real_meeting import run_state as run_state_module
-from evaluation.real_meeting.privacy import validate_private_root
-from evaluation.real_meeting.run_state import (
+from vietmeet.evaluation.real_meeting import run_state as run_state_module
+from vietmeet.evaluation.real_meeting.privacy import validate_private_root
+from vietmeet.evaluation.real_meeting.run_state import (
     ArtifactRecord,
     RunFailure,
     RunJournal,
     RunState,
 )
-from evaluation.real_meeting.schema import RunRecord
+from vietmeet.evaluation.real_meeting.schema import RunRecord
+
+_RUN_STATE_REPLACE = "vietmeet.evaluation.real_meeting.run_state.os.replace"
 
 
 def _location(tmp_path: Path):
@@ -122,7 +124,7 @@ def test_initial_record_commit_precedes_checkpoint_directory_creation(
             raise OSError("synthetic initial-record interruption")
         real_replace(source, destination)
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt_initial_record)
+    monkeypatch.setattr(_RUN_STATE_REPLACE, interrupt_initial_record)
 
     with pytest.raises(ValueError, match="atomic write failed"):
         RunJournal.create(location, PurePosixPath("runs/synthetic_run_001"), _record())
@@ -172,7 +174,7 @@ def test_interrupted_checkpoint_leaves_no_partial_target_or_completion_marker(
             raise OSError("synthetic interruption")
         real_replace(source, destination)
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt)
+    monkeypatch.setattr("vietmeet.evaluation.real_meeting.run_state.os.replace", interrupt)
 
     with pytest.raises(ValueError, match="atomic write failed"):
         journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
@@ -275,7 +277,7 @@ def test_replace_boundary_substitution_is_detected_and_rolled_back(
             substituted = True
         real_replace(source, destination)
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", substitute_at_replace)
+    monkeypatch.setattr(_RUN_STATE_REPLACE, substitute_at_replace)
 
     with pytest.raises(ValueError, match="atomic write verification failed"):
         journal.checkpoint("synthetic_meeting_001", {"outcome": "success"})
@@ -341,7 +343,7 @@ def test_failed_overwrite_restores_previous_run_record_generation(
             substituted = True
         real_replace(source, destination)
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", substitute_terminal_record)
+    monkeypatch.setattr(_RUN_STATE_REPLACE, substitute_terminal_record)
 
     with pytest.raises(ValueError, match="atomic write verification failed"):
         journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
@@ -375,7 +377,7 @@ def test_failed_restore_retains_previous_generation_backup(
             restored.unlink()
             restored.write_bytes(b"restore-identity-failure")
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", fail_restore_verification)
+    monkeypatch.setattr(_RUN_STATE_REPLACE, fail_restore_verification)
 
     with pytest.raises(ValueError, match="atomic write verification failed"):
         journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
@@ -430,7 +432,7 @@ def test_interrupted_transition_preserves_running_record(
             raise OSError("synthetic interruption")
         real_replace(source, destination)
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt)
+    monkeypatch.setattr("vietmeet.evaluation.real_meeting.run_state.os.replace", interrupt)
 
     with pytest.raises(ValueError, match="atomic write failed"):
         journal.transition(RunState.FAILED, failures=(RunFailure(code="worker_failed"),))
@@ -485,7 +487,7 @@ def test_finalize_accepts_success_states_and_writes_complete_last(
         destinations.append(Path(destination).name)
         real_replace(source, destination)
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", observe)
+    monkeypatch.setattr("vietmeet.evaluation.real_meeting.run_state.os.replace", observe)
 
     journal.finalize((artifact,))
 
@@ -648,7 +650,7 @@ def test_interrupted_complete_marker_leaves_finalized_manifest_but_no_complete(
             raise OSError("synthetic interruption")
         real_replace(source, destination)
 
-    monkeypatch.setattr("evaluation.real_meeting.run_state.os.replace", interrupt)
+    monkeypatch.setattr("vietmeet.evaluation.real_meeting.run_state.os.replace", interrupt)
 
     with pytest.raises(ValueError, match="atomic write failed"):
         journal.finalize((artifact,))

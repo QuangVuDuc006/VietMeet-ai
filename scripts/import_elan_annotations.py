@@ -13,16 +13,17 @@ from typing import TypeVar
 from pydantic import BaseModel, ValidationError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+SOURCE_ROOT = PROJECT_ROOT / "src"
+if str(SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(SOURCE_ROOT))
 
-from evaluation.real_meeting.elan import import_eaf  # noqa: E402
-from evaluation.real_meeting.privacy import (  # noqa: E402
+from vietmeet.evaluation.real_meeting.elan import import_eaf  # noqa: E402
+from vietmeet.evaluation.real_meeting.privacy import (  # noqa: E402
     ValidatedPrivateLocation,
     validate_private_root,
 )
-from evaluation.real_meeting.run_state import _atomic_write  # noqa: E402
-from evaluation.real_meeting.schema import (  # noqa: E402
+from vietmeet.evaluation.real_meeting.run_state import _atomic_write  # noqa: E402
+from vietmeet.evaluation.real_meeting.schema import (  # noqa: E402
     ExcerptRecord,
     SegmentRecord,
     SpeakerRecord,

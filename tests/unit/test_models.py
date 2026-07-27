@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from apps.api.models import (
+from vietmeet.api.models import (
     Meeting,
     MeetingStatus,
     ProcessingJob,

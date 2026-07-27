@@ -3,7 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from evaluation.comparison import ComparisonError, compare_stt_runs, write_comparison_artifacts
+from vietmeet.evaluation.comparison import (
+    ComparisonError,
+    compare_stt_runs,
+    write_comparison_artifacts,
+)
 
 
 def _write_run(

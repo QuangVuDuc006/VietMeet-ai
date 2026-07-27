@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from apps.api.core.config import get_settings
-from services.stt.dependencies import _build_speech_to_text_service, build_speech_to_text_service
+from vietmeet.api.core.config import get_settings
+from vietmeet.stt.dependencies import _build_speech_to_text_service, build_speech_to_text_service
 
 
 def test_settings_load_database_url_from_environment(monkeypatch) -> None:

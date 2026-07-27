@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from evaluation.cli import build_parser, main
-from evaluation.runner import EvaluationConfig
+from vietmeet.evaluation.cli import build_parser, main
+from vietmeet.evaluation.runner import EvaluationConfig
 
 
 def test_manifest_validation_failure_returns_nonzero_without_loading_model(

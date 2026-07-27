@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from services.audio.preprocessing import (
+from vietmeet.audio.preprocessing import (
     AudioPreprocessor,
     FFmpegConversionError,
     FFmpegUnavailableError,

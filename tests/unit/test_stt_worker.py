@@ -5,21 +5,21 @@ from pathlib import Path
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
-from apps.api.core.config import Settings
-from apps.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
-from services.audio.preprocessing import (
+from vietmeet.api.core.config import Settings
+from vietmeet.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
+from vietmeet.audio.preprocessing import (
     AudioMetadata,
     AudioPreprocessingError,
     PreprocessedAudio,
 )
-from services.stt.whisper_service import (
+from vietmeet.stt.whisper_service import (
     InvalidTranscriptionResultError,
     TranscriptionInferenceError,
     TranscriptionOutcome,
     TranscriptionResult,
     TranscriptSegmentResult,
 )
-from services.stt.worker import SpeechToTextWorker
+from vietmeet.stt.worker import SpeechToTextWorker
 
 
 class FakePreprocessor:
@@ -314,7 +314,7 @@ def test_stt_deadline_starts_after_preprocessing(
             clock[0] = configured.whisper_timeout_seconds + 1.0
             return processed
 
-    monkeypatch.setattr("services.stt.workflow.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("vietmeet.stt.workflow.time.monotonic", lambda: clock[0])
     worker = SpeechToTextWorker(
         settings=configured,
         session_factory=factory,

@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evaluation.timestamps import validate_timestamps
+from vietmeet.evaluation.timestamps import validate_timestamps
 
 
 def segment(

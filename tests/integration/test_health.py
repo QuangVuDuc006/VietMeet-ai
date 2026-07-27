@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 
-from apps.api.main import app
+from vietmeet.api.main import app
 
 
 async def request_health(headers: dict[str, str] | None = None) -> httpx.Response:

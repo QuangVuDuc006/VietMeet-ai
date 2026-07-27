@@ -2,7 +2,7 @@ import unicodedata
 
 import pytest
 
-from evaluation.normalization import (
+from vietmeet.evaluation.normalization import (
     normalize_punctuation,
     normalize_semantic_numbers,
     normalize_strict,

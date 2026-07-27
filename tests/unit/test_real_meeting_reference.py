@@ -4,12 +4,12 @@ from collections.abc import Callable, Sequence
 
 import pytest
 
-from evaluation.real_meeting.reference import (
+from vietmeet.evaluation.real_meeting.reference import (
     ScorableReference,
     assemble_meeting_reference,
     assign_overlap_roles,
 )
-from evaluation.real_meeting.schema import SegmentRecord
+from vietmeet.evaluation.real_meeting.schema import SegmentRecord
 
 
 def _segment(

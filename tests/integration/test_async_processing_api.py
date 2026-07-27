@@ -10,19 +10,19 @@ import pytest
 from fastapi import status
 from sqlalchemy.orm import Session
 
-from apps.api.core.config import Settings, get_settings
-from apps.api.core.database import get_db
-from apps.api.main import app
-from apps.api.models import (
+from vietmeet.api.core.config import Settings, get_settings
+from vietmeet.api.core.database import get_db
+from vietmeet.api.main import app
+from vietmeet.api.models import (
     Meeting,
     MeetingStatus,
     ProcessingJob,
     ProcessingJobStatus,
 )
-from apps.api.models.common import utc_now
-from services.audio import preprocessing as audio_preprocessing
-from services.audio import upload as audio_upload
-from services.stt.dependencies import get_speech_to_text_service
+from vietmeet.api.models.common import utc_now
+from vietmeet.audio import preprocessing as audio_preprocessing
+from vietmeet.audio import upload as audio_upload
+from vietmeet.stt.dependencies import get_speech_to_text_service
 
 
 class ASGITestClient:

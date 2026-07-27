@@ -6,7 +6,7 @@ retained under `artifacts/evaluation_task7/`.
 
 ## Decision record
 
-Compare these modes using exactly `evaluation/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`
+Compare these modes using exactly `benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`
 and the same dataset version, model size, language, beam size, device, compute type, and timestamp
 tolerances. This frozen VIVOS100 manifest contains reviewed speech references; silence/no-speech
 diagnostics are deliberately excluded from the quality gate.
@@ -24,9 +24,9 @@ public or general production deployment.
 ## Reproducible commands
 
 ```powershell
-python scripts/evaluate_stt.py --manifest evaluation/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl --model-size <model> --device <device> --compute-type <compute> --language vi --beam-size 5 --dataset-version <same-immutable-version> --output-dir artifacts/evaluation
-python scripts/evaluate_stt.py --manifest evaluation/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl --model-size <model> --device <device> --compute-type <compute> --language vi --beam-size 5 --dataset-version <same-immutable-version> --chunking --max-chunk-seconds 300 --chunk-overlap-seconds 5 --output-dir artifacts/evaluation
-python scripts/evaluate_stt.py --manifest evaluation/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl --model-size <model> --device <device> --compute-type <compute> --language vi --beam-size 5 --dataset-version <same-immutable-version> --chunking --max-chunk-seconds 300 --chunk-overlap-seconds 5 --vad --output-dir artifacts/evaluation
+python scripts/evaluate_stt.py --manifest benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl --model-size <model> --device <device> --compute-type <compute> --language vi --beam-size 5 --dataset-version <same-immutable-version> --output-dir artifacts/evaluation
+python scripts/evaluate_stt.py --manifest benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl --model-size <model> --device <device> --compute-type <compute> --language vi --beam-size 5 --dataset-version <same-immutable-version> --chunking --max-chunk-seconds 300 --chunk-overlap-seconds 5 --output-dir artifacts/evaluation
+python scripts/evaluate_stt.py --manifest benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl --model-size <model> --device <device> --compute-type <compute> --language vi --beam-size 5 --dataset-version <same-immutable-version> --chunking --max-chunk-seconds 300 --chunk-overlap-seconds 5 --vad --output-dir artifacts/evaluation
 python scripts/compare_stt_runs.py --baseline-run <legacy-run-directory> --chunked-no-vad-run <chunked-no-vad-run-directory> --chunked-vad-run <chunked-vad-run-directory> --output-dir <comparison-output-directory>
 ```
 
@@ -34,7 +34,7 @@ The comparison exits nonzero for incompatible artifacts or any failing candidate
 deterministic `comparison.json` and `comparison.md` to the explicit output directory, never to
 an input run directory.
 
-The separate `evaluation/datasets/stt_vad/` suite is for silence, long-audio, and chunk-seam
+The separate `benchmarks/datasets/stt_vad/` suite is for silence, long-audio, and chunk-seam
 diagnostics only. It must not be substituted into these three quality-gate commands.
 
 ## Initial approval gates

@@ -9,16 +9,20 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from evaluation.real_meeting.elan import import_eaf
-from evaluation.real_meeting.hashing import DatasetClosure, build_dataset_hash, build_test_hash
-from evaluation.real_meeting.manifest import (
+from vietmeet.evaluation.real_meeting.elan import import_eaf
+from vietmeet.evaluation.real_meeting.hashing import (
+    DatasetClosure,
+    build_dataset_hash,
+    build_test_hash,
+)
+from vietmeet.evaluation.real_meeting.manifest import (
     RealMeetingBundle,
     load_bundle,
     validate_bundle,
 )
-from evaluation.real_meeting.privacy import ConsentRegistry, validate_private_root
-from evaluation.real_meeting.reference import assemble_meeting_reference
-from evaluation.real_meeting.schema import (
+from vietmeet.evaluation.real_meeting.privacy import ConsentRegistry, validate_private_root
+from vietmeet.evaluation.real_meeting.reference import assemble_meeting_reference
+from vietmeet.evaluation.real_meeting.schema import (
     DatasetRecord,
     ExcerptRecord,
     MeetingRecord,
@@ -845,7 +849,7 @@ def test_consent_fails_closed_before_hashing(
     def forbidden_hash(*args: object, **kwargs: object) -> str:
         raise AssertionError("hashing happened before consent passed")
 
-    monkeypatch.setattr("evaluation.real_meeting.manifest._hash_closure", forbidden_hash)
+    monkeypatch.setattr("vietmeet.evaluation.real_meeting.manifest._hash_closure", forbidden_hash)
 
     issues = validate_bundle(bundle, registry)
 
@@ -1055,19 +1059,19 @@ def test_unsafe_record_ids_are_not_copied_into_issues(tmp_path: Path) -> None:
 def test_gitignore_blocks_private_bundle_artifacts_but_preserves_examples() -> None:
     repository = Path(__file__).parents[2]
     private_paths = (
-        "evaluation/datasets/real_meeting_v1/private/audio.wav",
-        "evaluation/datasets/real_meeting_v1/dataset.json",
-        "evaluation/datasets/real_meeting_v1/manifests/meetings.jsonl",
-        "evaluation/datasets/real_meeting_v1/annotations/meeting.eaf",
-        "evaluation/datasets/real_meeting_v1/checksums/sha256.txt",
-        "evaluation/datasets/real_meeting_v1/predictions/run.jsonl",
-        "evaluation/datasets/real_meeting_v1/checkpoints/meeting.json",
-        "evaluation/datasets/real_meeting_v1/resource_traces/resources.jsonl",
-        "evaluation/datasets/real_meeting_v1/reports/private/report.md",
-        "evaluation/datasets/real_meeting_v1/audio/original/source.wav",
-        "evaluation/datasets/real_meeting_v1/audio/canonical/meeting.wav",
-        "evaluation/datasets/real_meeting_v1/consent/registry.json",
-        "evaluation/datasets/real_meeting_v1/subject_mappings/subjects.json",
+        "benchmarks/datasets/real_meeting_v1/private/audio.wav",
+        "benchmarks/datasets/real_meeting_v1/dataset.json",
+        "benchmarks/datasets/real_meeting_v1/manifests/meetings.jsonl",
+        "benchmarks/datasets/real_meeting_v1/annotations/meeting.eaf",
+        "benchmarks/datasets/real_meeting_v1/checksums/sha256.txt",
+        "benchmarks/datasets/real_meeting_v1/predictions/run.jsonl",
+        "benchmarks/datasets/real_meeting_v1/checkpoints/meeting.json",
+        "benchmarks/datasets/real_meeting_v1/resource_traces/resources.jsonl",
+        "benchmarks/datasets/real_meeting_v1/reports/private/report.md",
+        "benchmarks/datasets/real_meeting_v1/audio/original/source.wav",
+        "benchmarks/datasets/real_meeting_v1/audio/canonical/meeting.wav",
+        "benchmarks/datasets/real_meeting_v1/consent/registry.json",
+        "benchmarks/datasets/real_meeting_v1/subject_mappings/subjects.json",
     )
     for relative_path in private_paths:
         result = subprocess.run(
@@ -1082,7 +1086,7 @@ def test_gitignore_blocks_private_bundle_artifacts_but_preserves_examples() -> N
             "git",
             "check-ignore",
             "--quiet",
-            "evaluation/datasets/real_meeting_v1/manifests/meetings.example.jsonl",
+            "benchmarks/datasets/real_meeting_v1/manifests/meetings.example.jsonl",
         ],
         cwd=repository,
         check=False,

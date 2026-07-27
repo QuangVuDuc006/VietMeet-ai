@@ -12,12 +12,12 @@ from fastapi import status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from apps.api.core.config import Settings, get_settings
-from apps.api.core.database import get_db
-from apps.api.core.errors import APIError
-from apps.api.main import app
-from apps.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
-from services.audio import upload as audio_upload
+from vietmeet.api.core.config import Settings, get_settings
+from vietmeet.api.core.database import get_db
+from vietmeet.api.core.errors import APIError
+from vietmeet.api.main import app
+from vietmeet.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
+from vietmeet.audio import upload as audio_upload
 
 
 class ASGITestClient:

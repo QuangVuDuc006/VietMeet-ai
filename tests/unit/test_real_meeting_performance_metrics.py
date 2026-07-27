@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from evaluation.real_meeting.performance_metrics import (
+from vietmeet.evaluation.real_meeting.performance_metrics import (
     CanonicalPrediction,
     CanonicalPredictionSegment,
     PerformanceObservation,
@@ -18,7 +18,7 @@ from evaluation.real_meeting.performance_metrics import (
     compare_prediction_hashes,
     summarize_performance,
 )
-from services.stt.contracts import (
+from vietmeet.stt.contracts import (
     FinalTranscriptionResult,
     TranscriptionOutcome,
     TranscriptSegment,

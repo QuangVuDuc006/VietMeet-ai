@@ -1,9 +1,9 @@
 import pytest
 
-from evaluation.real_meeting.reference import ScorableReference
-from evaluation.real_meeting.schema import SegmentRecord
-from evaluation.real_meeting.scoring import score_meeting
-from evaluation.real_meeting.slices import (
+from vietmeet.evaluation.real_meeting.reference import ScorableReference
+from vietmeet.evaluation.real_meeting.schema import SegmentRecord
+from vietmeet.evaluation.real_meeting.scoring import score_meeting
+from vietmeet.evaluation.real_meeting.slices import (
     DEFAULT_SLICE_CATEGORIES,
     MeetingEvaluation,
     SlicePolicy,

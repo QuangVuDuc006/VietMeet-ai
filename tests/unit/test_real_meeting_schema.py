@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from evaluation.real_meeting.schema import (
+from vietmeet.evaluation.real_meeting.schema import (
     BenchmarkConfig,
     DatasetRecord,
     ExcerptRecord,
@@ -291,7 +291,7 @@ def test_generated_config_schema_matches_checked_in_file(tmp_path: Path) -> None
     generated_path = tmp_path / "real_meeting_v1.schema.json"
     write_config_schema(generated_path)
     checked_in_path = (
-        Path(__file__).parents[2] / "evaluation" / "configs" / "real_meeting_v1.schema.json"
+        Path(__file__).parents[2] / "benchmarks" / "configs" / "real_meeting_v1.schema.json"
     )
 
     assert generated_path.read_bytes() == checked_in_path.read_bytes()

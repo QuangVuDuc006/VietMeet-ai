@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from services.audio.preprocessing import AudioPreprocessor
+from vietmeet.audio.preprocessing import AudioPreprocessor
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")

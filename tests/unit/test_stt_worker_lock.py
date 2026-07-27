@@ -3,8 +3,8 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
-from apps.api.models import Meeting, ProcessingJob, ProcessingJobStatus
-from services.stt.worker import SpeechToTextWorker, WorkerAlreadyRunningError
+from vietmeet.api.models import Meeting, ProcessingJob, ProcessingJobStatus
+from vietmeet.stt.worker import SpeechToTextWorker, WorkerAlreadyRunningError
 
 from .test_stt_worker import FakePreprocessor, FakeSpeechToText, settings
 

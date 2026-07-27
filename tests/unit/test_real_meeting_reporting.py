@@ -8,24 +8,24 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from evaluation.metrics import EditStatistics
-from evaluation.real_meeting.performance_metrics import (
+from vietmeet.evaluation.metrics import EditStatistics
+from vietmeet.evaluation.real_meeting.performance_metrics import (
     MetricUnavailable,
     PercentileSummary,
     PerformanceSummary,
     ResourceSamplingSummary,
 )
-from evaluation.real_meeting.privacy import validate_private_root
-from evaluation.real_meeting.reporting import (
+from vietmeet.evaluation.real_meeting.privacy import validate_private_root
+from vietmeet.evaluation.real_meeting.reporting import (
     BenchmarkResult,
     validate_public_artifacts,
     write_private_report,
     write_public_report,
 )
-from evaluation.real_meeting.run_state import RunState
-from evaluation.real_meeting.schema import RunRecord
-from evaluation.real_meeting.scoring import MeetingScore, aggregate_scores
-from evaluation.real_meeting.slices import SliceReport
+from vietmeet.evaluation.real_meeting.run_state import RunState
+from vietmeet.evaluation.real_meeting.schema import RunRecord
+from vietmeet.evaluation.real_meeting.scoring import MeetingScore, aggregate_scores
+from vietmeet.evaluation.real_meeting.slices import SliceReport
 
 CANARIES = (
     "TRANSCRIPT_CANARY: chim én đọc bí mật",
@@ -493,7 +493,7 @@ def test_public_writer_rolls_back_valid_bundle_when_directory_publication_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: a failed staged-directory swap leaves a partially updated bundle."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     write_public_report(_result(), root)
@@ -524,7 +524,7 @@ def test_public_writer_preserves_backup_when_post_publish_rollback_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: rollback failure triggers finally cleanup of the only valid backup."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     write_public_report(_result(), root)
@@ -557,7 +557,7 @@ def test_public_writer_does_not_delete_substituted_staging_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: pathname-only cleanup deletes a path no longer owned by the transaction."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     write_public_report(_result(), root)
@@ -594,7 +594,7 @@ def test_public_writer_does_not_restore_or_delete_substituted_backup_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: a replaced backup pathname is restored or deleted without identity proof."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     write_public_report(_result(), root)
@@ -631,7 +631,7 @@ def test_public_writer_rejects_substituted_installed_generation_without_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: a substituted valid root is accepted and records describe intended bytes."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     alternate = tmp_path / "alternate"
@@ -811,7 +811,7 @@ def test_public_validator_rejects_regular_to_symlink_swap_without_reading_target
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: validation reads outside after a regular file becomes a symlink."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     write_public_report(_result(), root)
@@ -844,7 +844,7 @@ def test_public_validator_contains_directory_scan_races(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: a deletion or permission error in iterdir escapes with host details."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     write_public_report(_result(), root)
@@ -865,7 +865,7 @@ def test_public_validator_rejects_root_symlink_swap_after_initial_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: validator follows an outside tree after its root is swapped."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     outside = tmp_path / "outside"
@@ -893,7 +893,7 @@ def test_public_validator_rejects_ancestor_symlink_swap_after_initial_validation
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: validator follows an outside tree when an owned ancestor is swapped."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     parent = tmp_path / "anchor-parent"
     parent.mkdir()
@@ -930,7 +930,7 @@ def test_public_validator_rechecks_root_anchor_before_reading_opened_file(
     import builtins
     import os
 
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     outside = tmp_path / "outside"
@@ -996,7 +996,7 @@ def test_public_validator_rejects_restored_root_before_reading_outside_handle(
     import builtins
     import os
 
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     displaced_root = tmp_path / "public-old"
@@ -1134,7 +1134,7 @@ def test_public_writer_fails_closed_when_root_swaps_during_replace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Break caught: a root swap between the last check and replace yields mixed generations."""
-    import evaluation.real_meeting.reporting as reporting_module
+    import vietmeet.evaluation.real_meeting.reporting as reporting_module
 
     root = tmp_path / "public"
     original_replace = reporting_module.os.replace

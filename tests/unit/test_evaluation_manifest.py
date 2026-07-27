@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from evaluation.manifest import ManifestValidationError, load_manifest
+from vietmeet.evaluation.manifest import ManifestValidationError, load_manifest
 
 
 def valid_record(**overrides: object) -> dict[str, object]:

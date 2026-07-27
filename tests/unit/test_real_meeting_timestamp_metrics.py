@@ -1,11 +1,11 @@
 import pytest
 
-from evaluation.real_meeting.timestamp_metrics import (
+from vietmeet.evaluation.real_meeting.timestamp_metrics import (
     SegmentAlignment,
     TimestampBoundary,
     calculate_timestamp_metrics,
 )
-from services.stt.contracts import TranscriptionOutcome
+from vietmeet.stt.contracts import TranscriptionOutcome
 
 
 def _prediction(

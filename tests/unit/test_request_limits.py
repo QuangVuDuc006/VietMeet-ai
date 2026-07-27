@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 import httpx
 from fastapi import FastAPI, Request
 
-from apps.api.core.request_limits import RequestBodyLimitMiddleware
+from vietmeet.api.core.request_limits import RequestBodyLimitMiddleware
 
 
 async def send_body(content: bytes | AsyncIterator[bytes]) -> tuple[httpx.Response, int]:

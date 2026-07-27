@@ -1,8 +1,8 @@
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
 
-from apps.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
-from services.stt.job_queue import (
+from vietmeet.api.models import Meeting, MeetingStatus, ProcessingJob, ProcessingJobStatus
+from vietmeet.stt.job_queue import (
     claim_next_job,
     mark_abandoned_jobs_failed,
     pending_job_claim_statement,
