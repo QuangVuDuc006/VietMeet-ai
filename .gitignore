@@ -60,3 +60,19 @@ artifacts/evaluation/*
 artifacts/evaluation_task7/*
 artifacts/e2e/*
 /evaluation/datasets/stt_baseline/audio/
+
+# Real-meeting benchmark private inputs and run artifacts
+/evaluation/datasets/real_meeting_v1/private/
+/evaluation/datasets/real_meeting_v1/dataset.json
+/evaluation/datasets/real_meeting_v1/manifests/*.jsonl
+!/evaluation/datasets/real_meeting_v1/manifests/*.example.jsonl
+/evaluation/datasets/real_meeting_v1/annotations/
+/evaluation/datasets/real_meeting_v1/checksums/
+/evaluation/datasets/real_meeting_v1/predictions/
+/evaluation/datasets/real_meeting_v1/checkpoints/
+/evaluation/datasets/real_meeting_v1/resource_traces/
+/evaluation/datasets/real_meeting_v1/reports/private/
+/evaluation/datasets/real_meeting_v1/audio/original/
+/evaluation/datasets/real_meeting_v1/audio/canonical/
+/evaluation/datasets/real_meeting_v1/consent/
+/evaluation/datasets/real_meeting_v1/subject_mappings/

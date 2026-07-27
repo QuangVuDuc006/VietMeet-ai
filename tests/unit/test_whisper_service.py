@@ -1,16 +1,25 @@
+import json
 import logging
 import math
 import struct
 import wave
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import FrozenInstanceError, asdict, fields
 from pathlib import Path
+from threading import Event, local
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from services.stt.contracts import ChunkPolicy, TranscriptionOutcome, VadPolicy
+from services.stt.contracts import (
+    ChunkPolicy,
+    TranscriptionDiagnostics,
+    TranscriptionOutcome,
+    VadPolicy,
+)
 from services.stt.whisper_service import (
     EmptyTranscriptionError,
     InvalidProcessedAudioPathError,
@@ -166,6 +175,209 @@ def test_policy_defaults_and_transcription_result_outcome_are_backward_compatibl
     )
     assert positional.outcome is TranscriptionOutcome.TRANSCRIBED
     assert keyword.outcome is TranscriptionOutcome.TRANSCRIBED
+
+
+def test_transcription_diagnostics_are_additive_immutable_and_output_neutral(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = FakeModel(
+        [SimpleNamespace(start=0.1, end=0.8, text=" xin chao ")],
+        info=SimpleNamespace(language="vi", language_probability=0.875),
+    )
+    service = make_service(model, vad_policy=VadPolicy(enabled=True))
+    clock = iter([10.0, 10.25, 20.0, 20.25])
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    audio = make_audio(tmp_path)
+
+    inspected = service.transcribe(audio, 1.0)
+    diagnostics = service.last_transcription_diagnostics
+    ignored = service.transcribe(audio, 1.0)
+
+    assert (
+        json.dumps(asdict(inspected), sort_keys=True).encode()
+        == json.dumps(asdict(ignored), sort_keys=True).encode()
+    )
+    assert (
+        inspected.outcome,
+        inspected.language,
+        inspected.language_probability,
+        inspected.inference_seconds,
+    ) == (
+        ignored.outcome,
+        ignored.language,
+        ignored.language_probability,
+        ignored.inference_seconds,
+    )
+    assert diagnostics == TranscriptionDiagnostics(
+        primary_vad_intervals=None,
+        primary_vad_provenance="backend_does_not_expose_primary_vad_intervals",
+        chunk_windows=(),
+        model_call_seconds=(0.25,),
+        seam_reconciliation=None,
+    )
+    assert tuple(field.name for field in fields(diagnostics)) == (
+        "primary_vad_intervals",
+        "primary_vad_provenance",
+        "chunk_windows",
+        "model_call_seconds",
+        "seam_reconciliation",
+    )
+    with pytest.raises(FrozenInstanceError):
+        diagnostics.model_call_seconds = ()  # type: ignore[misc]
+
+
+def test_no_speech_publishes_direct_model_timing_without_primary_vad_recomputation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = FakeModel(
+        [],
+        info=SimpleNamespace(
+            language="vi",
+            language_probability=0.5,
+            duration_after_vad=0.0,
+        ),
+    )
+    service = make_service(model, vad_policy=VadPolicy(enabled=True))
+    clock = iter([30.0, 30.4])
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+
+    result = service.transcribe(make_audio(tmp_path), 1.0)
+
+    assert result.outcome is TranscriptionOutcome.NO_SPEECH
+    assert service.last_transcription_diagnostics == TranscriptionDiagnostics(
+        primary_vad_intervals=None,
+        primary_vad_provenance="backend_does_not_expose_primary_vad_intervals",
+        chunk_windows=(),
+        model_call_seconds=(pytest.approx(0.4),),
+        seam_reconciliation=None,
+    )
+
+
+def test_failed_transcription_replaces_success_diagnostics_without_stale_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = FakeModel()
+    service = make_service(model)
+    clock = iter([1.0, 1.1, 2.0, 2.3])
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+    audio = make_audio(tmp_path)
+    service.transcribe(audio, 1.0)
+    assert service.last_transcription_diagnostics is not None
+
+    with pytest.raises(ProcessedAudioMissingError):
+        service.transcribe(tmp_path / "missing.wav", 1.0)
+
+    assert service.last_transcription_diagnostics == TranscriptionDiagnostics(
+        primary_vad_intervals=None,
+        primary_vad_provenance="backend_does_not_expose_primary_vad_intervals",
+        chunk_windows=(),
+        model_call_seconds=(),
+        seam_reconciliation=None,
+    )
+
+    model.segments = [SimpleNamespace(start=-0.1, end=0.5, text="invalid")]
+    with pytest.raises(InvalidTranscriptionResultError):
+        service.transcribe(audio, 1.0)
+
+    failed_diagnostics = service.last_transcription_diagnostics
+    assert failed_diagnostics is not None
+    assert failed_diagnostics.model_call_seconds == pytest.approx((0.3,))
+
+
+def test_concurrent_transcriptions_keep_call_local_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_entered_model = Event()
+    second_completed_transcription = Event()
+    thread_clock = local()
+    first_observed_diagnostics: list[TranscriptionDiagnostics | None] = []
+
+    def monotonic() -> float:
+        call_number = getattr(thread_clock, "call_number", 0)
+        thread_clock.call_number = call_number + 1
+        if call_number == 0:
+            return 0.0
+        return thread_clock.inference_seconds
+
+    class CoordinatedModel:
+        def transcribe(self, audio: str, **_kwargs: object) -> tuple[Iterator[Any], Any]:
+            if Path(audio).name == "first.wav":
+                thread_clock.inference_seconds = 0.125
+                first_entered_model.set()
+                assert second_completed_transcription.wait(timeout=2)
+                first_observed_diagnostics.append(service.last_transcription_diagnostics)
+            else:
+                thread_clock.inference_seconds = 0.25
+                assert first_entered_model.wait(timeout=2)
+            return iter([SimpleNamespace(start=0.0, end=0.5, text=Path(audio).stem)]), (
+                SimpleNamespace(language="vi", language_probability=0.9)
+            )
+
+    service = make_service(CoordinatedModel())  # type: ignore[arg-type]
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", monotonic)
+    first_audio = tmp_path / "first.wav"
+    second_audio = tmp_path / "second.wav"
+    first_audio.write_bytes(b"synthetic first audio")
+    second_audio.write_bytes(b"synthetic second audio")
+
+    def transcribe_first() -> TranscriptionDiagnostics | None:
+        service.transcribe(first_audio, 1.0)
+        return service.last_transcription_diagnostics
+
+    def transcribe_second() -> TranscriptionDiagnostics | None:
+        service.transcribe(second_audio, 1.0)
+        diagnostics = service.last_transcription_diagnostics
+        second_completed_transcription.set()
+        return diagnostics
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first_future = executor.submit(transcribe_first)
+        assert first_entered_model.wait(timeout=2)
+        second_diagnostics = executor.submit(transcribe_second).result(timeout=2)
+        first_diagnostics = first_future.result(timeout=2)
+
+    assert first_diagnostics is not None
+    assert second_diagnostics is not None
+    assert first_observed_diagnostics == [None]
+    assert first_diagnostics.model_call_seconds == (0.125,)
+    assert second_diagnostics.model_call_seconds == (0.25,)
+
+
+def test_reentrant_transcription_restores_outer_evidence_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nested_diagnostics: list[TranscriptionDiagnostics | None] = []
+    outer_audio = tmp_path / "outer.wav"
+    inner_audio = tmp_path / "inner.wav"
+    outer_audio.write_bytes(b"synthetic outer audio")
+    inner_audio.write_bytes(b"synthetic inner audio")
+
+    class ReentrantModel:
+        def transcribe(self, audio: str, **_kwargs: object) -> tuple[Iterator[Any], Any]:
+            if Path(audio).name == "outer.wav":
+                service.transcribe(inner_audio, 1.0)
+                nested_diagnostics.append(service.last_transcription_diagnostics)
+            return iter([SimpleNamespace(start=0.0, end=0.5, text=Path(audio).stem)]), (
+                SimpleNamespace(language="vi", language_probability=0.9)
+            )
+
+    service = make_service(ReentrantModel())  # type: ignore[arg-type]
+    clock = iter([1.0, 2.0, 2.25, 3.0])
+    monkeypatch.setattr("services.stt.whisper_service.time.monotonic", lambda: next(clock))
+
+    result = service.transcribe(outer_audio, 1.0)
+
+    assert [segment.text for segment in result.segments] == ["outer"]
+    assert nested_diagnostics[0] is not None
+    assert nested_diagnostics[0].model_call_seconds == (0.25,)
+    outer_diagnostics = service.last_transcription_diagnostics
+    assert outer_diagnostics is not None
+    assert outer_diagnostics.model_call_seconds == (2.0,)
 
 
 def test_legacy_transcription_reports_progress_only_after_success(tmp_path: Path) -> None:

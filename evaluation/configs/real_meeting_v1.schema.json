@@ -1,0 +1,71 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bootstrap_repetitions": {
+      "minimum": 1,
+      "title": "Bootstrap Repetitions",
+      "type": "integer"
+    },
+    "bootstrap_seed": {
+      "title": "Bootstrap Seed",
+      "type": "integer"
+    },
+    "chunk_duration_ms": {
+      "default": 300000,
+      "exclusiveMinimum": 0,
+      "title": "Chunk Duration Ms",
+      "type": "integer"
+    },
+    "chunk_overlap_ms": {
+      "default": 5000,
+      "minimum": 0,
+      "title": "Chunk Overlap Ms",
+      "type": "integer"
+    },
+    "dataset_id": {
+      "title": "Dataset Id",
+      "type": "string"
+    },
+    "overlap_window_ms": {
+      "default": 10000,
+      "exclusiveMinimum": 0,
+      "title": "Overlap Window Ms",
+      "type": "integer"
+    },
+    "repetitions": {
+      "minimum": 1,
+      "title": "Repetitions",
+      "type": "integer"
+    },
+    "resource_sample_interval_ms": {
+      "exclusiveMinimum": 0,
+      "title": "Resource Sample Interval Ms",
+      "type": "integer"
+    },
+    "schema_version": {
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "use_gpu": {
+      "default": false,
+      "title": "Use Gpu",
+      "type": "boolean"
+    },
+    "warmup_runs": {
+      "minimum": 0,
+      "title": "Warmup Runs",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "dataset_id",
+    "repetitions",
+    "warmup_runs",
+    "resource_sample_interval_ms",
+    "bootstrap_repetitions",
+    "bootstrap_seed"
+  ],
+  "title": "BenchmarkConfig",
+  "type": "object"
+}

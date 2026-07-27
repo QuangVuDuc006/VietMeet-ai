@@ -168,6 +168,17 @@ class CanonicalWavChunkPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class TranscriptionDiagnostics:
+    """Immutable evidence captured during the most recent production transcription."""
+
+    primary_vad_intervals: tuple[tuple[float, float], ...] | None
+    primary_vad_provenance: str
+    chunk_windows: tuple[CanonicalWavWindow, ...]
+    model_call_seconds: tuple[float, ...]
+    seam_reconciliation: object | None
+
+
+@dataclass(frozen=True, slots=True)
 class ChunkTranscriptSegment:
     """Decoder segment with timestamps relative to its chunk window."""
 
