@@ -89,9 +89,7 @@ def hash_file_inventory(root: Path, relative_paths: Iterable[PurePosixPath]) -> 
     return sha256_bytes(canonical_json_bytes(inventory))
 
 
-def build_dataset_hash(
-    descriptor: DatasetRecord, closure: DatasetClosure, root: Path
-) -> str:
+def build_dataset_hash(descriptor: DatasetRecord, closure: DatasetClosure, root: Path) -> str:
     """Hash a dataset descriptor without its self-referential hash fields."""
 
     return _build_closure_hash("dataset", descriptor, closure, root)

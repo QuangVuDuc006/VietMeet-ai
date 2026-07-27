@@ -57,9 +57,7 @@ def test_canonical_json_normalizes_unicode_and_sorts_keys() -> None:
 
 
 def test_canonical_json_preserves_list_order() -> None:
-    assert canonical_json_bytes(["first", "second"]) != canonical_json_bytes(
-        ["second", "first"]
-    )
+    assert canonical_json_bytes(["first", "second"]) != canonical_json_bytes(["second", "first"])
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
@@ -263,9 +261,7 @@ def test_run_id_converts_aware_datetime_to_filename_safe_utc() -> None:
         tzinfo=timezone(timedelta(hours=7)),
     )
 
-    assert build_run_id(local_time, "attempt_a") == (
-        "run-20260722T123045.123456Z-attempt_a"
-    )
+    assert build_run_id(local_time, "attempt_a") == ("run-20260722T123045.123456Z-attempt_a")
 
 
 def test_file_inventory_is_stable_across_root_locations(tmp_path: Path) -> None:
