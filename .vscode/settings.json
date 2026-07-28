@@ -2,7 +2,6 @@
   "files.exclude": {
     ".agents": true,
     ".codex": true,
-    ".superpowers": true,
     ".worktrees": true,
     "**/.pytest_cache": true,
     "**/.ruff_cache": true,

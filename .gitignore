@@ -34,7 +34,6 @@ frontend/dist/
 !.vscode/settings.json
 .agents/
 .codex/
-.superpowers/
 .worktrees/
 .DS_Store
 Thumbs.db
