@@ -1,4 +1,4 @@
-# Python bytecode and caches
+
 __pycache__/
 *.py[cod]
 *$py.class
@@ -6,17 +6,17 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
-# Virtual environments
 .venv/
 venv/
 env/
 
-# Local configuration and secrets
+
 .env
 .env.*
 !.env.example
+.vscode/
 
-# Packaging and coverage output
+
 build/
 dist/
 *.egg-info/
@@ -28,7 +28,7 @@ test-results/
 frontend/node_modules/
 frontend/dist/
 
-# IDE and operating system files
+
 .idea/
 .vscode/*
 !.vscode/settings.json
@@ -38,13 +38,13 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 
-# Runtime data (keep the directory structure in Git)
+
 storage/uploads/*
 !storage/uploads/.gitkeep
 storage/processed/*
 !storage/processed/.gitkeep
 
-# Local database and model artifacts
+
 *.db
 *.sqlite3
 /models/
@@ -53,14 +53,14 @@ storage/processed/*
 *.bin
 *.safetensors
 
-# Offline evaluation outputs and private reference audio
+
 artifacts/evaluation/*
 !artifacts/evaluation/.gitkeep
 artifacts/evaluation_task7/*
 artifacts/e2e/*
 /backend/benchmarks/datasets/stt_baseline/audio/
 
-# Real-meeting benchmark private inputs and run artifacts
+
 /backend/benchmarks/datasets/real_meeting_v1/private/
 /backend/benchmarks/datasets/real_meeting_v1/dataset.json
 /backend/benchmarks/datasets/real_meeting_v1/manifests/*.jsonl
