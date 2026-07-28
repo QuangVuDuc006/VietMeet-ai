@@ -59,20 +59,20 @@ artifacts/evaluation/*
 !artifacts/evaluation/.gitkeep
 artifacts/evaluation_task7/*
 artifacts/e2e/*
-/benchmarks/datasets/stt_baseline/audio/
+/backend/benchmarks/datasets/stt_baseline/audio/
 
 # Real-meeting benchmark private inputs and run artifacts
-/benchmarks/datasets/real_meeting_v1/private/
-/benchmarks/datasets/real_meeting_v1/dataset.json
-/benchmarks/datasets/real_meeting_v1/manifests/*.jsonl
-!/benchmarks/datasets/real_meeting_v1/manifests/*.example.jsonl
-/benchmarks/datasets/real_meeting_v1/annotations/
-/benchmarks/datasets/real_meeting_v1/checksums/
-/benchmarks/datasets/real_meeting_v1/predictions/
-/benchmarks/datasets/real_meeting_v1/checkpoints/
-/benchmarks/datasets/real_meeting_v1/resource_traces/
-/benchmarks/datasets/real_meeting_v1/reports/private/
-/benchmarks/datasets/real_meeting_v1/audio/original/
-/benchmarks/datasets/real_meeting_v1/audio/canonical/
-/benchmarks/datasets/real_meeting_v1/consent/
-/benchmarks/datasets/real_meeting_v1/subject_mappings/
+/backend/benchmarks/datasets/real_meeting_v1/private/
+/backend/benchmarks/datasets/real_meeting_v1/dataset.json
+/backend/benchmarks/datasets/real_meeting_v1/manifests/*.jsonl
+!/backend/benchmarks/datasets/real_meeting_v1/manifests/*.example.jsonl
+/backend/benchmarks/datasets/real_meeting_v1/annotations/
+/backend/benchmarks/datasets/real_meeting_v1/checksums/
+/backend/benchmarks/datasets/real_meeting_v1/predictions/
+/backend/benchmarks/datasets/real_meeting_v1/checkpoints/
+/backend/benchmarks/datasets/real_meeting_v1/resource_traces/
+/backend/benchmarks/datasets/real_meeting_v1/reports/private/
+/backend/benchmarks/datasets/real_meeting_v1/audio/original/
+/backend/benchmarks/datasets/real_meeting_v1/audio/canonical/
+/backend/benchmarks/datasets/real_meeting_v1/consent/
+/backend/benchmarks/datasets/real_meeting_v1/subject_mappings/

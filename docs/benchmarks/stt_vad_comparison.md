@@ -6,7 +6,8 @@ retained under `artifacts/evaluation_task7/`.
 
 ## Decision record
 
-Compare these modes using exactly `benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`
+From `backend/`, compare these modes using exactly
+`benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`
 and the same dataset version, model size, language, beam size, device, compute type, and timestamp
 tolerances. This frozen VIVOS100 manifest contains reviewed speech references; silence/no-speech
 diagnostics are deliberately excluded from the quality gate.
@@ -34,7 +35,7 @@ The comparison exits nonzero for incompatible artifacts or any failing candidate
 deterministic `comparison.json` and `comparison.md` to the explicit output directory, never to
 an input run directory.
 
-The separate `benchmarks/datasets/stt_vad/` suite is for silence, long-audio, and chunk-seam
+The separate `backend/benchmarks/datasets/stt_vad/` suite is for silence, long-audio, and chunk-seam
 diagnostics only. It must not be substituted into these three quality-gate commands.
 
 ## Initial approval gates

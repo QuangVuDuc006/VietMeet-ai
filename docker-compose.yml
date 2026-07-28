@@ -31,7 +31,7 @@ services:
 
   migrate:
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
     command: ["alembic", "upgrade", "head"]
     environment: *app-environment
@@ -41,7 +41,7 @@ services:
 
   api:
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
     command: ["uvicorn", "vietmeet.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *app-environment
@@ -67,7 +67,7 @@ services:
 
   worker:
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile
     command: ["python", "scripts/run_stt_worker.py"]
     restart: unless-stopped

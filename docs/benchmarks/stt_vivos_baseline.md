@@ -10,7 +10,7 @@ transcription quality.
 ## Dataset construction
 
 The benchmark uses the VIVOS test split, which contains clean read speech. The final manifest is
-`benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`, identified in the report as
+`backend/benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl`, identified in the report as
 dataset version `vivos-100-seed42-v4`.
 
 - 100 samples

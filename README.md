@@ -51,12 +51,15 @@ paths are not returned by the API.
 ## Local setup
 
 ```powershell
+Copy-Item .env.example .env
+Set-Location backend
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-Copy-Item .env.example .env
+Set-Location ..
 docker compose up -d db
+Set-Location backend
 alembic upgrade head
 uvicorn vietmeet.api.main:app --reload
 ```
@@ -225,13 +228,14 @@ uses same-origin requests; explicit local Vite origins are the only default CORS
 
 ## Offline STT evaluation
 
-Task 6 adds a persistence-free evaluator under `src/vietmeet/evaluation/`. It calls the same lazy
+Task 6 adds a persistence-free evaluator under `backend/src/vietmeet/evaluation/`. It calls the same lazy
 `SpeechToTextService` model adapter as production, but reads raw model segments so timestamp
 integrity can be reported without clamping or repair. It does not create meetings, jobs, or
 transcript rows. VAD and word timestamps remain disabled.
 
 Dataset annotation and setup instructions are in
-`benchmarks/datasets/stt_baseline/README.md`. No real audio or reference transcript is bundled.
+`backend/benchmarks/datasets/stt_baseline/README.md`. Run the following commands from `backend/`.
+No real audio or reference transcript is bundled.
 After creating and validating the held-out dataset, run the stable GPU configuration with:
 
 ```powershell
@@ -294,11 +298,12 @@ changing active job state, keeping the local single-model/single-GPU ownership r
 ## Quality checks
 
 ```powershell
+Set-Location backend
 ruff check .
 ruff format --check .
 pytest
 git diff --check
-Set-Location frontend
+Set-Location ..\frontend
 npm run lint
 npm run typecheck
 npm test

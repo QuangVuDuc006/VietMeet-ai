@@ -1,7 +1,7 @@
 services:
   worker:
     build:
-      context: .
+      context: ./backend
       dockerfile: Dockerfile.gpu
     gpus: all
     environment:
