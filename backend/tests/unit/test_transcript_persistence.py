@@ -55,6 +55,9 @@ def test_rerun_replaces_segments_instead_of_appending(db_session: Session) -> No
         select(TranscriptSegment).order_by(TranscriptSegment.sequence_number)
     ).all()
     assert [segment.text for segment in segments] == ["new one", "new two"]
+    assert [segment.original_text for segment in segments] == ["new one", "new two"]
+    assert all(segment.is_edited is False for segment in segments)
+    assert all(segment.updated_at is not None for segment in segments)
     assert db_session.scalar(select(func.count()).select_from(TranscriptSegment)) == 2
 
 

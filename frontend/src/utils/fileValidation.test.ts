@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { validateAudioFile } from "./fileValidation";
+import { MAX_AUDIO_FILE_BYTES, validateAudioFile } from "./fileValidation";
 
 function audioFile(name: string, size = 3): File {
   return new File([new Uint8Array(size)], name, {
@@ -30,6 +30,15 @@ describe("validateAudioFile", () => {
     expect(validateAudioFile(audioFile("empty.wav", 0))).toEqual({
       valid: false,
       message: "Tệp âm thanh đang trống. Hãy chọn một tệp khác.",
+    });
+  });
+
+  it("rejects a file above the configured upload limit", () => {
+    const file = audioFile("large.wav");
+    Object.defineProperty(file, "size", { value: MAX_AUDIO_FILE_BYTES + 1 });
+    expect(validateAudioFile(file)).toMatchObject({
+      valid: false,
+      message: expect.stringContaining("vượt quá giới hạn"),
     });
   });
 });

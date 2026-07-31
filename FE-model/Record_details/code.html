@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+
+<html class="light" lang="vi"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>VietMeet AI - Recording Detail</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "on-secondary-fixed-variant": "#004e5c",
+                    "on-tertiary-container": "#f6edff",
+                    "on-error-container": "#93000a",
+                    "surface-container-highest": "#dce2f7",
+                    "secondary-fixed": "#acedff",
+                    "surface-tint": "#0053db",
+                    "secondary": "#00687a",
+                    "inverse-on-surface": "#edf0ff",
+                    "on-primary-fixed": "#00174b",
+                    "inverse-primary": "#b4c5ff",
+                    "on-secondary-container": "#006172",
+                    "on-tertiary-fixed-variant": "#5516be",
+                    "on-error": "#ffffff",
+                    "on-surface-variant": "#434655",
+                    "error": "#ba1a1a",
+                    "surface-dim": "#d3daef",
+                    "surface-container-low": "#f1f3ff",
+                    "secondary-fixed-dim": "#4cd7f6",
+                    "primary-container": "#2563eb",
+                    "tertiary-container": "#7d4ce7",
+                    "on-surface": "#141b2b",
+                    "tertiary": "#632ecd",
+                    "background": "#f9f9ff",
+                    "on-background": "#141b2b",
+                    "error-container": "#ffdad6",
+                    "on-tertiary-fixed": "#23005c",
+                    "on-primary": "#ffffff",
+                    "on-primary-container": "#eeefff",
+                    "surface-container": "#e9edff",
+                    "primary-fixed": "#dbe1ff",
+                    "tertiary-fixed": "#e9ddff",
+                    "primary-fixed-dim": "#b4c5ff",
+                    "inverse-surface": "#293040",
+                    "secondary-container": "#57dffe",
+                    "on-secondary": "#ffffff",
+                    "surface-variant": "#dce2f7",
+                    "outline": "#737686",
+                    "surface-bright": "#f9f9ff",
+                    "outline-variant": "#c3c6d7",
+                    "surface": "#f9f9ff",
+                    "tertiary-fixed-dim": "#d0bcff",
+                    "primary": "#004ac6",
+                    "surface-container-high": "#e1e8fd",
+                    "on-tertiary": "#ffffff",
+                    "on-secondary-fixed": "#001f26",
+                    "surface-container-lowest": "#ffffff",
+                    "on-primary-fixed-variant": "#003ea8"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.25rem",
+                    "lg": "0.5rem",
+                    "xl": "0.75rem",
+                    "full": "9999px"
+            },
+            "spacing": {
+                    "xl": "32px",
+                    "lg": "24px",
+                    "2xl": "48px",
+                    "max-width": "1440px",
+                    "gutter": "20px",
+                    "margin-mobile": "16px",
+                    "margin-desktop": "32px",
+                    "sm": "8px",
+                    "base": "4px",
+                    "xs": "4px",
+                    "md": "16px"
+            },
+            "fontFamily": {
+                    "label-md": ["Inter"],
+                    "body-md": ["Inter"],
+                    "body-lg": ["Inter"],
+                    "headline-md": ["Inter"],
+                    "headline-lg-mobile": ["Inter"],
+                    "label-sm": ["Inter"],
+                    "headline-xl": ["Inter"],
+                    "headline-lg": ["Inter"]
+            },
+            "fontSize": {
+                    "label-md": ["12px", {"lineHeight": "16px", "letterSpacing": "0.02em", "fontWeight": "500"}],
+                    "body-md": ["14px", {"lineHeight": "20px", "fontWeight": "400"}],
+                    "body-lg": ["16px", {"lineHeight": "24px", "fontWeight": "400"}],
+                    "headline-md": ["18px", {"lineHeight": "24px", "fontWeight": "600"}],
+                    "headline-lg-mobile": ["20px", {"lineHeight": "28px", "fontWeight": "600"}],
+                    "label-sm": ["11px", {"lineHeight": "14px", "fontWeight": "600"}],
+                    "headline-xl": ["36px", {"lineHeight": "44px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                    "headline-lg": ["24px", {"lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600"}]
+            }
+          },
+        },
+      }
+    </script>
+<style>
+        body { font-family: 'Inter', sans-serif; }
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #c3c6d7;
+            border-radius: 10px;
+        }
+        .waveform-bar {
+            transition: height 0.2s ease-in-out;
+        }
+    </style>
+</head>
+<body class="bg-background text-on-surface selection:bg-primary-fixed selection:text-on-primary-fixed-variant overflow-hidden">
+<!-- Top Navigation Shell -->
+<header class="sticky top-0 z-50 flex justify-between items-center w-full px-lg h-16 bg-surface border-b border-outline-variant">
+<div class="flex items-center gap-md">
+<span class="font-headline-md text-headline-md font-bold text-primary">VietMeet AI</span>
+<div class="h-6 w-px bg-outline-variant mx-sm"></div>
+<h1 class="font-headline-md text-headline-md text-on-surface-variant truncate max-w-md">Q4 Planning &amp; Marketing Strategy</h1>
+</div>
+<div class="flex items-center gap-md">
+<button class="p-sm rounded-lg hover:bg-surface-container-high transition-colors">
+<span class="material-symbols-outlined text-on-surface-variant">search</span>
+</button>
+<button class="p-sm rounded-lg hover:bg-surface-container-high transition-colors">
+<span class="material-symbols-outlined text-on-surface-variant">notifications</span>
+</button>
+<div class="w-8 h-8 rounded-full bg-primary-fixed flex items-center justify-center overflow-hidden border border-outline-variant">
+<img class="w-full h-full object-cover" data-alt="A professional headshot of a smiling young male executive in a well-lit modern office. The lighting is soft and natural, emphasizing a bright and clean corporate aesthetic. The background features a blurred minimalist office environment with neutral tones and a hint of lush greenery." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBtaV_ccyHHAcrP3zgLfcwk8iecdP2VXfdFcxas5sEBjvGJkBJbeWIWpE15MkQIUYYo1QYKZSFMLCNlSRle9GR_NQegzbqJmgjx0xpWuWtod0oetiI_B7LCekjyPtmfPEaIZo5emnak27JS0PKL_kd2B5GkvNKQZW46LX-APcEfpxS--zT712LK0Z3Au4eOJTUlIV_-U9-d9GyqlB0uXD5gQ2Cp0FMqIUmAmv0aIi0fQafzoldq3yDb"/>
+</div>
+</div>
+</header>
+<main class="flex h-[calc(100vh-64px-88px)] w-full">
+<!-- Left Column: Navigation/Overview (Narrow) -->
+<aside class="w-64 flex-shrink-0 bg-surface-container-low border-r border-outline-variant flex flex-col p-md gap-lg overflow-y-auto custom-scrollbar">
+<div class="space-y-sm">
+<h3 class="font-label-sm text-label-sm uppercase text-outline px-sm tracking-wider">Navigation</h3>
+<nav class="space-y-1">
+<button class="w-full flex items-center gap-md p-sm bg-primary-container text-on-primary-container font-semibold rounded-lg">
+<span class="material-symbols-outlined">description</span>
+<span class="font-label-md text-label-md">Transcript</span>
+</button>
+<button class="w-full flex items-center gap-md p-sm text-on-surface-variant hover:bg-surface-variant transition-colors rounded-lg">
+<span class="material-symbols-outlined">groups</span>
+<span class="font-label-md text-label-md">Speakers</span>
+</button>
+<button class="w-full flex items-center gap-md p-sm text-on-surface-variant hover:bg-surface-variant transition-colors rounded-lg">
+<span class="material-symbols-outlined">auto_awesome</span>
+<span class="font-label-md text-label-md">AI Summary</span>
+</button>
+<button class="w-full flex items-center gap-md p-sm text-on-surface-variant hover:bg-surface-variant transition-colors rounded-lg">
+<span class="material-symbols-outlined">download</span>
+<span class="font-label-md text-label-md">Export</span>
+</button>
+</nav>
+</div>
+<div class="space-y-sm">
+<h3 class="font-label-sm text-label-sm uppercase text-outline px-sm tracking-wider">Details</h3>
+<div class="bg-surface p-sm rounded-xl border border-outline-variant space-y-md">
+<div class="flex flex-col">
+<span class="text-label-sm font-label-sm text-outline">Date</span>
+<span class="text-body-md font-body-md font-medium">Oct 24, 2023</span>
+</div>
+<div class="flex flex-col">
+<span class="text-label-sm font-label-sm text-outline">Duration</span>
+<span class="text-body-md font-body-md font-medium">45:12</span>
+</div>
+<div class="flex flex-col">
+<span class="text-label-sm font-label-sm text-outline">Meeting Type</span>
+<span class="inline-flex items-center gap-xs px-sm py-0.5 rounded-full bg-secondary-container text-on-secondary-container text-label-sm w-fit">
+<span class="material-symbols-outlined text-[14px]">videocam</span> Internal
+                        </span>
+</div>
+</div>
+</div>
+<div class="mt-auto p-sm bg-tertiary-fixed text-on-tertiary-fixed rounded-xl flex items-center gap-md">
+<span class="material-symbols-outlined">cloud_done</span>
+<div class="flex flex-col">
+<span class="font-label-md text-label-md font-bold">Synced</span>
+<span class="text-[10px] opacity-80">Workspace updated</span>
+</div>
+</div>
+</aside>
+<!-- Center Column: Transcript Viewer (Wide) -->
+<section class="flex-1 bg-surface flex flex-col min-w-0">
+<div class="px-xl py-md border-b border-outline-variant bg-surface flex items-center justify-between">
+<div class="relative w-full max-w-lg">
+<span class="material-symbols-outlined absolute left-sm top-1/2 -translate-y-1/2 text-outline">search</span>
+<input class="w-full pl-xl pr-md py-sm bg-surface-container-low border border-outline-variant rounded-lg focus:ring-2 focus:ring-primary focus:outline-none font-body-md" placeholder="Search transcript..." type="text"/>
+</div>
+<div class="flex items-center gap-sm">
+<button class="p-sm text-on-surface-variant hover:bg-surface-variant rounded-lg">
+<span class="material-symbols-outlined">translate</span>
+</button>
+<button class="p-sm text-on-surface-variant hover:bg-surface-variant rounded-lg">
+<span class="material-symbols-outlined">settings</span>
+</button>
+</div>
+</div>
+<div class="flex-1 overflow-y-auto p-xl space-y-lg custom-scrollbar">
+<!-- Transcript Row -->
+<div class="flex gap-lg group">
+<span class="text-label-md font-label-md text-outline w-12 flex-shrink-0 pt-base">00:02</span>
+<div class="space-y-sm">
+<div class="flex items-center gap-sm">
+<span class="font-label-md font-bold text-primary">Minh Nguyễn</span>
+<span class="px-sm py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[10px] font-bold">SPEAKER 1</span>
+</div>
+<p class="font-body-lg text-body-lg leading-relaxed text-on-surface transition-all duration-300 group-hover:text-primary">
+                            Chào mọi người, chúng ta sẽ bắt đầu buổi thảo luận về kế hoạch marketing cho Quý 4. Mục tiêu chính là tăng 20% doanh thu thông qua các kênh social.
+                        </p>
+</div>
+</div>
+<!-- Transcript Row -->
+<div class="flex gap-lg group bg-primary-fixed/20 -mx-xl px-xl py-md border-y border-primary-container/20">
+<span class="text-label-md font-label-md text-primary w-12 flex-shrink-0 pt-base">00:15</span>
+<div class="space-y-sm">
+<div class="flex items-center gap-sm">
+<span class="font-label-md font-bold text-secondary">Lan Anh Trần</span>
+<span class="px-sm py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[10px] font-bold">SPEAKER 2</span>
+</div>
+<p class="font-body-lg text-body-lg leading-relaxed text-on-surface-variant">
+                            Tôi đã xem qua dự thảo. Chúng ta cần <span class="bg-tertiary-container text-on-tertiary-container px-1 rounded">chốt ngân sách marketing</span> sớm nhất có thể. Đội ngũ content đã sẵn sàng cho chiến dịch Tết sớm.
+                        </p>
+</div>
+</div>
+<!-- Transcript Row -->
+<div class="flex gap-lg group">
+<span class="text-label-md font-label-md text-outline w-12 flex-shrink-0 pt-base">01:04</span>
+<div class="space-y-sm">
+<div class="flex items-center gap-sm">
+<span class="font-label-md font-bold text-primary">Minh Nguyễn</span>
+<span class="px-sm py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[10px] font-bold">SPEAKER 1</span>
+</div>
+<p class="font-body-lg text-body-lg leading-relaxed text-on-surface">
+                            Đúng vậy, vấn đề ngân sách là tiên quyết. Lan Anh, bạn có thể gửi bản phân bổ chi tiết cho từng kênh vào cuối ngày hôm nay không? Chúng ta cần đẩy mạnh TikTok Ads và Facebook Reels vì tỷ lệ chuyển đổi đang tốt.
+                        </p>
+</div>
+</div>
+<!-- Transcript Row -->
+<div class="flex gap-lg group">
+<span class="text-label-md font-label-md text-outline w-12 flex-shrink-0 pt-base">02:45</span>
+<div class="space-y-sm">
+<div class="flex items-center gap-sm">
+<span class="font-label-md font-bold text-secondary">Lan Anh Trần</span>
+<span class="px-sm py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[10px] font-bold">SPEAKER 2</span>
+</div>
+<p class="font-body-lg text-body-lg leading-relaxed text-on-surface">
+                            Được, tôi sẽ hoàn thành và gửi qua Slack. Ngoài ra, việc hợp tác với các KOC cũng cần được xem xét kỹ. Ngân sách cho influencer marketing có thể chiếm tới 30% tổng chi phí.
+                        </p>
+</div>
+</div>
+<!-- Visual Cue for "more transcript" -->
+<div class="flex justify-center py-lg">
+<div class="flex flex-col items-center gap-sm opacity-50">
+<span class="material-symbols-outlined animate-bounce">expand_more</span>
+<span class="text-label-sm font-label-sm">Scroll for more transcript</span>
+</div>
+</div>
+</div>
+</section>
+<!-- Right Column: AI Insights Panel (Medium) -->
+<aside class="w-80 flex-shrink-0 bg-surface-container-low border-l border-outline-variant flex flex-col p-md gap-lg overflow-y-auto custom-scrollbar">
+<div class="space-y-md">
+<div class="flex items-center gap-sm text-primary">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">auto_awesome</span>
+<h2 class="font-headline-md text-headline-md">AI Insights</h2>
+</div>
+<!-- Summary Card -->
+<div class="bg-surface p-md rounded-xl border border-outline-variant space-y-sm shadow-sm">
+<h3 class="font-label-md text-label-md font-bold text-on-surface">Summary</h3>
+<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed">
+                        Cuộc họp thảo luận về kế hoạch marketing Quý 4 năm 2023. Các thành viên tập trung vào việc phân bổ ngân sách cho các kênh social media và chiến dịch Tết sớm. Mục tiêu tăng trưởng doanh thu 20% được đặt ra.
+                    </p>
+</div>
+<!-- Key Points -->
+<div class="space-y-sm">
+<h3 class="font-label-md text-label-md font-bold text-on-surface flex items-center gap-xs">
+<span class="material-symbols-outlined text-[18px]">key</span> Key Points
+                    </h3>
+<ul class="space-y-sm">
+<li class="flex gap-sm items-start p-sm rounded-lg hover:bg-surface transition-colors cursor-pointer group">
+<span class="w-1.5 h-1.5 rounded-full bg-primary mt-2"></span>
+<span class="font-body-md text-body-md text-on-surface-variant group-hover:text-on-surface">Tập trung vào TikTok Ads và Facebook Reels.</span>
+</li>
+<li class="flex gap-sm items-start p-sm rounded-lg hover:bg-surface transition-colors cursor-pointer group">
+<span class="w-1.5 h-1.5 rounded-full bg-primary mt-2"></span>
+<span class="font-body-md text-body-md text-on-surface-variant group-hover:text-on-surface">Chiến dịch Tết sớm cần khởi động trong tháng 11.</span>
+</li>
+<li class="flex gap-sm items-start p-sm rounded-lg hover:bg-surface transition-colors cursor-pointer group">
+<span class="w-1.5 h-1.5 rounded-full bg-primary mt-2"></span>
+<span class="font-body-md text-body-md text-on-surface-variant group-hover:text-on-surface">Influencer marketing chiếm 30% ngân sách.</span>
+</li>
+</ul>
+</div>
+<!-- Action Items -->
+<div class="space-y-sm">
+<h3 class="font-label-md text-label-md font-bold text-on-surface flex items-center gap-xs">
+<span class="material-symbols-outlined text-[18px]">checklist</span> Action Items
+                    </h3>
+<div class="space-y-sm">
+<div class="flex items-center gap-md p-md bg-primary-fixed-dim/20 rounded-xl border border-primary-container/10">
+<input checked="" class="w-5 h-5 rounded border-outline text-primary focus:ring-primary" type="checkbox"/>
+<div class="flex flex-col">
+<span class="font-body-md text-body-md font-semibold text-on-surface line-through opacity-60">Chốt ngân sách marketing</span>
+<span class="text-[10px] text-outline">Assigned to: Lan Anh</span>
+</div>
+</div>
+<div class="flex items-center gap-md p-md bg-surface border border-outline-variant rounded-xl">
+<input class="w-5 h-5 rounded border-outline text-primary focus:ring-primary" type="checkbox"/>
+<div class="flex flex-col">
+<span class="font-body-md text-body-md font-semibold text-on-surface">Gửi bản phân bổ chi tiết</span>
+<span class="text-[10px] text-outline">Deadline: Hôm nay</span>
+</div>
+</div>
+<div class="flex items-center gap-md p-md bg-surface border border-outline-variant rounded-xl">
+<input class="w-5 h-5 rounded border-outline text-primary focus:ring-primary" type="checkbox"/>
+<div class="flex flex-col">
+<span class="font-body-md text-body-md font-semibold text-on-surface">Họp với đội KOC</span>
+<span class="text-[10px] text-outline">Assigned to: Team Lead</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+</aside>
+</main>
+<!-- Bottom Sticky Audio Player -->
+<footer class="fixed bottom-0 left-0 w-full bg-surface border-t border-outline-variant h-[88px] flex items-center px-lg z-[60]">
+<div class="flex items-center gap-lg w-full">
+<!-- Controls Left -->
+<div class="flex items-center gap-md min-w-[140px]">
+<button class="p-sm hover:bg-surface-container-high rounded-full transition-colors">
+<span class="material-symbols-outlined text-on-surface-variant">skip_previous</span>
+</button>
+<button class="w-12 h-12 flex items-center justify-center bg-primary text-on-primary rounded-full hover:scale-105 active:scale-95 transition-all shadow-lg">
+<span class="material-symbols-outlined text-[32px]" style="font-variation-settings: 'FILL' 1;">pause</span>
+</button>
+<button class="p-sm hover:bg-surface-container-high rounded-full transition-colors">
+<span class="material-symbols-outlined text-on-surface-variant">skip_next</span>
+</button>
+</div>
+<!-- Waveform & Progress -->
+<div class="flex-1 flex flex-col gap-xs relative group">
+<div class="flex justify-between items-center px-xs">
+<span class="text-label-sm font-label-sm text-primary">00:15</span>
+<span class="text-label-sm font-label-sm text-outline">45:12</span>
+</div>
+<div class="h-10 flex items-center gap-[2px] w-full px-xs overflow-hidden">
+<!-- Simple Waveform Simulation -->
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 40%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 60%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 80%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 50%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 70%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 40%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 90%"></div>
+<div class="waveform-bar w-1 bg-primary rounded-full" style="height: 20%"></div>
+<!-- Current Position Marker -->
+<div class="absolute left-[33.3%] top-1/2 -translate-y-1/2 w-[2px] h-full bg-error z-10"></div>
+<!-- Future Waveform -->
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 50%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 40%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 60%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 20%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 80%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 40%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 70%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 60%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 80%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 50%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 70%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 40%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 90%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 20%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 50%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 40%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 60%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 20%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 80%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 40%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 70%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 60%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 30%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 80%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 50%"></div>
+<div class="waveform-bar w-1 bg-outline-variant rounded-full" style="height: 70%"></div>
+</div>
+</div>
+<!-- Settings Right -->
+<div class="flex items-center gap-md ml-auto">
+<button class="px-md py-sm bg-surface-container-high hover:bg-surface-container-highest transition-colors rounded-lg font-label-md text-label-md text-on-surface">
+                    1.5x
+                </button>
+<button class="p-sm hover:bg-surface-container-high rounded-full transition-colors group">
+<span class="material-symbols-outlined text-on-surface-variant group-hover:text-primary transition-colors">download</span>
+</button>
+<div class="flex items-center gap-sm">
+<span class="material-symbols-outlined text-outline text-[20px]">volume_up</span>
+<div class="w-24 h-1 bg-outline-variant rounded-full relative">
+<div class="absolute inset-y-0 left-0 bg-primary w-3/4 rounded-full"></div>
+<div class="absolute top-1/2 left-3/4 -translate-y-1/2 w-3 h-3 bg-white border-2 border-primary rounded-full shadow-sm cursor-pointer"></div>
+</div>
+</div>
+</div>
+</div>
+</footer>
+<script>
+        // Micro-interactions and Waveform animation
+        document.querySelectorAll('.waveform-bar').forEach(bar => {
+            setInterval(() => {
+                const currentHeight = bar.style.height;
+                // Just a subtle visual fluctuation to make it feel alive
+                if (Math.random() > 0.8) {
+                    const h = parseInt(currentHeight) + (Math.random() * 10 - 5);
+                    bar.style.height = `${Math.max(10, Math.min(100, h))}%`;
+                }
+            }, 500);
+        });
+
+        // Search highlight logic simulation
+        const searchInput = document.querySelector('input[placeholder="Search transcript..."]');
+        searchInput.addEventListener('focus', () => {
+            searchInput.parentElement.classList.add('ring-2', 'ring-primary');
+        });
+        searchInput.addEventListener('blur', () => {
+            searchInput.parentElement.classList.remove('ring-2', 'ring-primary');
+        });
+
+        // Action Item toggle simulation
+        document.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
+            checkbox.addEventListener('change', (e) => {
+                const label = e.target.nextElementSibling.querySelector('span');
+                if (e.target.checked) {
+                    label.classList.add('line-through', 'opacity-60');
+                    e.target.closest('div.flex').classList.add('bg-primary-fixed-dim/20');
+                } else {
+                    label.classList.remove('line-through', 'opacity-60');
+                    e.target.closest('div.flex').classList.remove('bg-primary-fixed-dim/20');
+                }
+            });
+        });
+    </script>
+</body></html>

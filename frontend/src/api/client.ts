@@ -2,8 +2,12 @@ import type {
   JobError,
   JobStatus,
   JobStatusResponse,
+  MeetingStatus,
+  MeetingSummary,
+  MeetingArchiveResponse,
   MeetingUploadResponse,
   TranscriptResponse,
+  TranscriptExportFormat,
   TranscriptSegment,
 } from "../types/api";
 
@@ -59,6 +63,48 @@ function requireFiniteNumber(
   return value;
 }
 
+function requireBoolean(
+  record: JsonRecord,
+  key: string,
+  label: string,
+): boolean {
+  const value = record[key];
+  if (typeof value !== "boolean") {
+    throw new ApiError(`${label} thiếu trường ${key} hợp lệ.`);
+  }
+  return value;
+}
+
+function requireNullableString(
+  record: JsonRecord,
+  key: string,
+  label: string,
+): string | null {
+  const value = record[key];
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== "string") {
+    throw new ApiError(`${label} thiếu trường ${key} hợp lệ.`);
+  }
+  return value;
+}
+
+function requireNullableFiniteNumber(
+  record: JsonRecord,
+  key: string,
+  label: string,
+): number | null {
+  const value = record[key];
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new ApiError(`${label} thiếu trường ${key} hợp lệ.`);
+  }
+  return value;
+}
+
 function parseJobError(value: unknown): JobError | null {
   if (value === null) {
     return null;
@@ -68,6 +114,77 @@ function parseJobError(value: unknown): JobError | null {
     code: requireString(record, "code", "Lỗi xử lý"),
     message: requireString(record, "message", "Lỗi xử lý"),
   };
+}
+
+function parseMeetingSummary(value: unknown, index: number): MeetingSummary {
+  const label = `Cuộc họp ${index + 1}`;
+  const record = requireRecord(value, label);
+  const rawStatus = requireString(record, "status", label);
+  const allowedStatuses: readonly MeetingStatus[] = [
+    "pending",
+    "processing",
+    "completed",
+    "failed",
+  ];
+  if (!allowedStatuses.includes(rawStatus as MeetingStatus)) {
+    throw new ApiError(`${label} có trạng thái không hợp lệ.`);
+  }
+
+  const durationSeconds = requireNullableFiniteNumber(
+    record,
+    "duration_seconds",
+    label,
+  );
+  const progress = requireNullableFiniteNumber(record, "progress", label);
+  const segmentCount = requireFiniteNumber(record, "segment_count", label);
+  const processingDurationSeconds = requireNullableFiniteNumber(
+    record,
+    "processing_duration_seconds",
+    label,
+  );
+  if (
+    (durationSeconds !== null && durationSeconds <= 0) ||
+    (progress !== null &&
+      (!Number.isInteger(progress) || progress < 0 || progress > 100)) ||
+    !Number.isInteger(segmentCount) ||
+    segmentCount < 0 ||
+    (processingDurationSeconds !== null && processingDurationSeconds < 0)
+  ) {
+    throw new ApiError(`${label} chứa dữ liệu thống kê không hợp lệ.`);
+  }
+
+  return {
+    id: requireString(record, "id", label),
+    title: requireNullableString(record, "title", label),
+    original_filename: requireString(record, "original_filename", label),
+    duration_seconds: durationSeconds,
+    status: rawStatus as MeetingStatus,
+    current_stage: requireNullableString(record, "current_stage", label),
+    progress,
+    error_code: requireNullableString(record, "error_code", label),
+    error_message: requireNullableString(record, "error_message", label),
+    segment_count: segmentCount,
+    created_at: requireString(record, "created_at", label),
+    updated_at: requireString(record, "updated_at", label),
+    completed_at: requireNullableString(record, "completed_at", label),
+    processing_duration_seconds: processingDurationSeconds,
+    archived_at: requireNullableString(record, "archived_at", label),
+  };
+}
+
+function parseMeetingArchiveResponse(value: unknown): MeetingArchiveResponse {
+  const record = requireRecord(value, "Phản hồi lưu trữ cuộc họp");
+  return {
+    meeting_id: requireString(record, "meeting_id", "Phản hồi lưu trữ cuộc họp"),
+    archived_at: requireNullableString(record, "archived_at", "Phản hồi lưu trữ cuộc họp"),
+  };
+}
+
+export function parseMeetingListResponse(value: unknown): MeetingSummary[] {
+  if (!Array.isArray(value)) {
+    throw new ApiError("Phản hồi danh sách cuộc họp không đúng định dạng.");
+  }
+  return value.map(parseMeetingSummary);
 }
 
 export function parseMeetingUploadResponse(
@@ -154,6 +271,7 @@ function parseTranscriptSegment(
   const startTime = requireFiniteNumber(record, "start_time", label);
   const endTime = requireFiniteNumber(record, "end_time", label);
   const text = requireString(record, "text", label);
+  const originalText = requireString(record, "original_text", label);
 
   if (
     !Number.isInteger(sequenceNumber) ||
@@ -165,10 +283,14 @@ function parseTranscriptSegment(
   }
 
   return {
+    id: requireString(record, "id", label),
     sequence_number: sequenceNumber,
     start_time: startTime,
     end_time: endTime,
     text,
+    original_text: originalText,
+    is_edited: requireBoolean(record, "is_edited", label),
+    updated_at: requireString(record, "updated_at", label),
   };
 }
 
@@ -317,7 +439,11 @@ export function uploadMeeting({
   });
 }
 
-async function requestJson(path: string, signal: AbortSignal): Promise<unknown> {
+async function requestJson(
+  path: string,
+  signal: AbortSignal,
+  init: RequestInit = {},
+): Promise<unknown> {
   const requestController = new AbortController();
   const abortRequest = () => requestController.abort(signal.reason);
   const timeout = window.setTimeout(() => requestController.abort(), 10_000);
@@ -325,8 +451,9 @@ async function requestJson(path: string, signal: AbortSignal): Promise<unknown> 
   let response: Response;
   try {
     response = await fetch(apiUrl(path), {
-      method: "GET",
-      headers: { Accept: "application/json" },
+      ...init,
+      method: init.method ?? "GET",
+      headers: { Accept: "application/json", ...init.headers },
       cache: "no-store",
       signal: requestController.signal,
     });
@@ -369,6 +496,66 @@ export async function getJobStatus(
   );
 }
 
+export async function getMeetings(
+  signal: AbortSignal = new AbortController().signal,
+  options: { includeArchived?: boolean } = {},
+): Promise<MeetingSummary[]> {
+  const query = options.includeArchived ? "?include_archived=true" : "";
+  return parseMeetingListResponse(
+    await requestJson(`/api/v1/meetings${query}`, signal),
+  );
+}
+
+export async function archiveMeeting(
+  meetingId: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<MeetingArchiveResponse> {
+  return parseMeetingArchiveResponse(
+    await requestJson(
+      `/api/v1/meetings/${encodeURIComponent(meetingId)}/archive`,
+      signal,
+      { method: "POST" },
+    ),
+  );
+}
+
+export async function restoreMeeting(
+  meetingId: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<MeetingArchiveResponse> {
+  return parseMeetingArchiveResponse(
+    await requestJson(
+      `/api/v1/meetings/${encodeURIComponent(meetingId)}/restore`,
+      signal,
+      { method: "POST" },
+    ),
+  );
+}
+
+export async function deleteMeeting(
+  meetingId: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<void> {
+  await requestJson(
+    `/api/v1/meetings/${encodeURIComponent(meetingId)}`,
+    signal,
+    { method: "DELETE" },
+  );
+}
+
+export async function retryMeeting(
+  meetingId: string,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<MeetingUploadResponse> {
+  return parseMeetingUploadResponse(
+    await requestJson(
+      `/api/v1/meetings/${encodeURIComponent(meetingId)}/retry`,
+      signal,
+      { method: "POST" },
+    ),
+  );
+}
+
 export async function getTranscript(
   meetingId: string,
   signal: AbortSignal,
@@ -379,4 +566,164 @@ export async function getTranscript(
       signal,
     ),
   );
+}
+
+export async function updateTranscriptSegment(
+  meetingId: string,
+  segmentId: string,
+  text: string,
+  signal: AbortSignal,
+): Promise<TranscriptSegment> {
+  return parseTranscriptSegment(
+    await requestJson(
+      `/api/v1/meetings/${encodeURIComponent(
+        meetingId,
+      )}/transcript/segments/${encodeURIComponent(segmentId)}`,
+      signal,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      },
+    ),
+    0,
+  );
+}
+
+export interface TranscriptExportDownload {
+  blob: Blob;
+  filename: string;
+}
+
+function fallbackTranscriptExportFilename(
+  meetingId: string,
+  exportFormat: TranscriptExportFormat,
+): string {
+  const shortId =
+    meetingId
+      .replace(/[^A-Za-z0-9-]/g, "-")
+      .replace(/-{2,}/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 32) || "meeting";
+  return `vietmeet-${shortId}-transcript.${exportFormat}`;
+}
+
+function sanitizeDownloadFilename(value: string): string | null {
+  const basename = value
+    .replace(/[\\/]/g, "_")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .trim();
+  if (!basename || basename === "." || basename === "..") {
+    return null;
+  }
+  return basename.slice(0, 180);
+}
+
+export function parseContentDispositionFilename(
+  header: string | null,
+): string | null {
+  if (!header) {
+    return null;
+  }
+
+  const encodedMatch = header.match(/filename\*\s*=\s*([^;]+)/i);
+  if (encodedMatch) {
+    let value = encodedMatch[1].trim().replace(/^"(.*)"$/, "$1");
+    if (value.toLowerCase().startsWith("utf-8''")) {
+      value = value.slice(7);
+    }
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      return null;
+    }
+    return sanitizeDownloadFilename(value);
+  }
+
+  const filenameMatch = header.match(/filename\s*=\s*([^;]+)/i);
+  if (!filenameMatch) {
+    return null;
+  }
+  return sanitizeDownloadFilename(
+    filenameMatch[1].trim().replace(/^"(.*)"$/, "$1"),
+  );
+}
+
+export async function downloadTranscriptExport(
+  meetingId: string,
+  exportFormat: TranscriptExportFormat,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<TranscriptExportDownload> {
+  const requestController = new AbortController();
+  const abortRequest = () => requestController.abort(signal.reason);
+  const timeout = window.setTimeout(() => requestController.abort(), 10_000);
+  signal.addEventListener("abort", abortRequest, { once: true });
+
+  let response: Response;
+  try {
+    response = await fetch(
+      apiUrl(
+        `/api/v1/meetings/${encodeURIComponent(
+          meetingId,
+        )}/exports/${encodeURIComponent(exportFormat)}`,
+      ),
+      {
+        method: "GET",
+        headers: {
+          Accept: "text/plain, application/x-subrip, application/json",
+        },
+        cache: "no-store",
+        signal: requestController.signal,
+      },
+    );
+  } catch (error) {
+    if (requestController.signal.aborted && !signal.aborted) {
+      throw new ApiError("Máy chủ phản hồi quá thời gian cho phép.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    signal.removeEventListener("abort", abortRequest);
+  }
+
+  if (!response.ok) {
+    let payload: unknown = null;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+    throw errorFromPayload(
+      payload,
+      "Không thể xuất bản ghi cuộc họp.",
+      response.status,
+    );
+  }
+
+  return {
+    blob: await response.blob(),
+    filename:
+      parseContentDispositionFilename(
+        response.headers.get("Content-Disposition"),
+      ) ?? fallbackTranscriptExportFilename(meetingId, exportFormat),
+  };
+}
+
+export function getMeetingAudioUrl(meetingId: string): string {
+  return apiUrl(
+    `/api/v1/meetings/${encodeURIComponent(meetingId)}/audio`,
+  );
+}
+
+export async function getHealthStatus(
+  signal: AbortSignal = new AbortController().signal,
+): Promise<"ok"> {
+  const payload = requireRecord(
+    await requestJson("/health", signal),
+    "Phản hồi trạng thái dịch vụ",
+  );
+  if (payload.status !== "ok") {
+    throw new ApiError("Dịch vụ VietMeet chưa sẵn sàng.");
+  }
+  return "ok";
 }

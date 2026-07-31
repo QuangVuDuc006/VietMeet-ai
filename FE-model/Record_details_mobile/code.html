@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>VietMeet AI - Recording Details</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "on-secondary-fixed-variant": "#004e5c",
+                        "on-tertiary-container": "#f6edff",
+                        "on-error-container": "#93000a",
+                        "surface-container-highest": "#dce2f7",
+                        "secondary-fixed": "#acedff",
+                        "surface-tint": "#0053db",
+                        "secondary": "#00687a",
+                        "inverse-on-surface": "#edf0ff",
+                        "on-primary-fixed": "#00174b",
+                        "inverse-primary": "#b4c5ff",
+                        "on-secondary-container": "#006172",
+                        "on-tertiary-fixed-variant": "#5516be",
+                        "on-error": "#ffffff",
+                        "on-surface-variant": "#434655",
+                        "error": "#ba1a1a",
+                        "surface-dim": "#d3daef",
+                        "surface-container-low": "#f1f3ff",
+                        "secondary-fixed-dim": "#4cd7f6",
+                        "primary-container": "#2563eb",
+                        "tertiary-container": "#7d4ce7",
+                        "on-surface": "#141b2b",
+                        "tertiary": "#632ecd",
+                        "background": "#f9f9ff",
+                        "on-background": "#141b2b",
+                        "error-container": "#ffdad6",
+                        "on-tertiary-fixed": "#23005c",
+                        "on-primary": "#ffffff",
+                        "on-primary-container": "#eeefff",
+                        "surface-container": "#e9edff",
+                        "primary-fixed": "#dbe1ff",
+                        "tertiary-fixed": "#e9ddff",
+                        "primary-fixed-dim": "#b4c5ff",
+                        "inverse-surface": "#293040",
+                        "secondary-container": "#57dffe",
+                        "on-secondary": "#ffffff",
+                        "surface-variant": "#dce2f7",
+                        "outline": "#737686",
+                        "surface-bright": "#f9f9ff",
+                        "outline-variant": "#c3c6d7",
+                        "surface": "#f9f9ff",
+                        "tertiary-fixed-dim": "#d0bcff",
+                        "primary": "#004ac6",
+                        "surface-container-high": "#e1e8fd",
+                        "on-tertiary": "#ffffff",
+                        "on-secondary-fixed": "#001f26",
+                        "surface-container-lowest": "#ffffff",
+                        "on-primary-fixed-variant": "#003ea8"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "xl": "32px",
+                        "lg": "24px",
+                        "2xl": "48px",
+                        "max-width": "1440px",
+                        "gutter": "20px",
+                        "margin-mobile": "16px",
+                        "margin-desktop": "32px",
+                        "sm": "8px",
+                        "base": "4px",
+                        "xs": "4px",
+                        "md": "16px"
+                    },
+                    "fontFamily": {
+                        "label-md": ["Inter"],
+                        "body-md": ["Inter"],
+                        "body-lg": ["Inter"],
+                        "headline-md": ["Inter"],
+                        "headline-lg-mobile": ["Inter"],
+                        "label-sm": ["Inter"],
+                        "headline-xl": ["Inter"],
+                        "headline-lg": ["Inter"]
+                    },
+                    "fontSize": {
+                        "label-md": ["12px", {"lineHeight": "16px", "letterSpacing": "0.02em", "fontWeight": "500"}],
+                        "body-md": ["14px", {"lineHeight": "20px", "fontWeight": "400"}],
+                        "body-lg": ["16px", {"lineHeight": "24px", "fontWeight": "400"}],
+                        "headline-md": ["18px", {"lineHeight": "24px", "fontWeight": "600"}],
+                        "headline-lg-mobile": ["20px", {"lineHeight": "28px", "fontWeight": "600"}],
+                        "label-sm": ["11px", {"lineHeight": "14px", "fontWeight": "600"}],
+                        "headline-xl": ["36px", {"lineHeight": "44px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                        "headline-lg": ["24px", {"lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600"}]
+                    }
+                },
+            },
+        }
+    </script>
+<style>
+        body { font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .transcript-line.active { background-color: #e9edff; border-radius: 8px; }
+        .glass-player {
+            backdrop-filter: blur(12px);
+            background-color: rgba(255, 255, 255, 0.9);
+        }
+    </style>
+</head>
+<body class="bg-background text-on-surface flex flex-col min-h-screen">
+<!-- Header (Navigation Anchor) -->
+<header class="sticky top-0 z-50 flex justify-between items-center w-full px-md h-16 bg-surface border-b border-outline-variant">
+<button class="flex items-center justify-center w-10 h-10 rounded-full hover:bg-surface-container-high transition-colors active:scale-95">
+<span class="material-symbols-outlined text-primary">arrow_back</span>
+</button>
+<div class="flex flex-col items-center">
+<span class="font-headline-md text-headline-md font-bold text-primary">VietMeet AI</span>
+</div>
+<div class="flex gap-1">
+<button class="flex items-center justify-center w-10 h-10 rounded-full hover:bg-surface-container-high transition-colors active:scale-95">
+<span class="material-symbols-outlined text-on-surface-variant">share</span>
+</button>
+<button class="flex items-center justify-center w-10 h-10 rounded-full hover:bg-surface-container-high transition-colors active:scale-95">
+<span class="material-symbols-outlined text-on-surface-variant">more_vert</span>
+</button>
+</div>
+</header>
+<main class="flex-1 flex flex-col pb-32">
+<!-- Metadata and Title Section -->
+<section class="px-md pt-lg pb-md">
+<div class="flex items-center gap-sm mb-base">
+<span class="px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-label-sm">Internal</span>
+<span class="font-label-md text-label-md text-on-surface-variant">Yesterday, 2:45 PM</span>
+</div>
+<h1 class="font-headline-lg-mobile text-headline-lg-mobile text-on-surface font-bold leading-tight">Project Phoenix Strategy Sync &amp; Infrastructure Roadmap</h1>
+<div class="flex items-center gap-md mt-md">
+<div class="flex -space-x-2">
+<div class="w-8 h-8 rounded-full border-2 border-surface overflow-hidden bg-primary-fixed">
+<img class="w-full h-full object-cover" data-alt="A professional headshot of a female executive in a modern tech office environment, soft natural lighting, high-energy minimal aesthetic, soft blue and white background palette." src="https://lh3.googleusercontent.com/aida-public/AB6AXuAIh-1KEhW2T0PkNIZObEtAt9Ai-70U-AwD4B7E1N5Ao8oc-i3TxJi2cfhO4ugt6ML3kAUcPn5ym33LNSpC6etqWI6FDHn-PHWKAeSxPNbt98pvcwiErFsddQ0hC4mGrn5grNjppXBETbkYeWVSSWXNqAqb8zAn_-I89iIL-FRIqXjerkLspjP2Ia8hFtWA8ziNw5vZhIrP4Hq-7wQOPZWoEHo3CFs9gcydl_mzGQc1r4MB16tuA24Y"/>
+</div>
+<div class="w-8 h-8 rounded-full border-2 border-surface overflow-hidden bg-tertiary-fixed">
+<img class="w-full h-full object-cover" data-alt="A portrait of a male software architect, clean professional studio lighting, minimalist composition, corporate modern style with vibrant blue accents, neutral white background." src="https://lh3.googleusercontent.com/aida-public/AB6AXuAmBSTLBInSUi7rLMq5z7JzdIiptW5cUal2mKXWqkPu4uQ9bSHURMWtNXx_q2Zl_AORFUY-4zb10tGxGuQ0ybcf_U49MQvkh0z8G-l4vkaR2te9lMpuegi3BwnqLz4qq4Y2JTTSMB28lIrSZVK-4yRydl6yiEe1x2CGD3rcAWxwYjnYp59YHLl_BMqbGiO_C_hYCKiBNOuDjS-Egx5vGBt6LblS9rAvXlgmVQOcHOOp0OMrON6tyz7b"/>
+</div>
+<div class="w-8 h-8 rounded-full border-2 border-surface bg-surface-container-highest flex items-center justify-center">
+<span class="font-label-sm text-label-sm text-primary">+2</span>
+</div>
+</div>
+<span class="font-body-md text-body-md text-on-surface-variant">4 Participants • 42:12</span>
+</div>
+</section>
+<!-- Tabs Navigation -->
+<nav class="sticky top-16 z-40 bg-surface flex border-b border-outline-variant px-md">
+<button class="flex-1 py-4 font-label-md text-label-md text-primary font-bold border-b-2 border-primary transition-all" id="btn-transcript" onclick="switchTab('transcript')">
+                Transcript
+            </button>
+<button class="flex-1 py-4 font-label-md text-label-md text-on-surface-variant hover:text-primary transition-all" id="btn-insights" onclick="switchTab('insights')">
+                AI Insights
+            </button>
+</nav>
+<!-- Content Canvas -->
+<div class="px-md py-md overflow-y-auto">
+<!-- Transcript View -->
+<div class="space-y-lg block" id="view-transcript">
+<div class="transcript-line p-md transition-all active:bg-surface-container cursor-pointer" onclick="seekTo(0)">
+<div class="flex justify-between items-baseline mb-base">
+<span class="font-label-md text-label-md text-primary font-bold">Sarah Chen</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">00:00</span>
+</div>
+<p class="font-body-lg text-body-lg text-on-surface">Alright everyone, let's kick off the sync for Project Phoenix. We need to finalize the infrastructure roadmap for the Q3 release.</p>
+</div>
+<div class="transcript-line p-md active transition-all active:bg-surface-container cursor-pointer" onclick="seekTo(12)">
+<div class="flex justify-between items-baseline mb-base">
+<span class="font-label-md text-label-md text-secondary font-bold">David Miller</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">00:12</span>
+</div>
+<p class="font-body-lg text-body-lg text-on-surface">From the engineering side, we're currently looking at the migration to the new edge clusters. The latency improvements are significant.</p>
+</div>
+<div class="transcript-line p-md transition-all active:bg-surface-container cursor-pointer" onclick="seekTo(28)">
+<div class="flex justify-between items-baseline mb-base">
+<span class="font-label-md text-label-md text-tertiary font-bold">AI Assistant</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">00:28</span>
+</div>
+<p class="font-body-lg text-body-lg text-on-surface-variant italic">[Summary: Technical discussion on edge cluster migration and latency reduction goals.]</p>
+</div>
+<div class="transcript-line p-md transition-all active:bg-surface-container cursor-pointer" onclick="seekTo(45)">
+<div class="flex justify-between items-baseline mb-base">
+<span class="font-label-md text-label-md text-primary font-bold">Sarah Chen</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">00:45</span>
+</div>
+<p class="font-body-lg text-body-lg text-on-surface">That sounds promising, David. How does this affect our timeline for the beta rollout?</p>
+</div>
+<div class="transcript-line p-md transition-all active:bg-surface-container cursor-pointer" onclick="seekTo(62)">
+<div class="flex justify-between items-baseline mb-base">
+<span class="font-label-md text-label-md text-secondary font-bold">David Miller</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">01:02</span>
+</div>
+<p class="font-body-lg text-body-lg text-on-surface">It should shave off about two weeks from the backend integration phase, which gives us a nice buffer.</p>
+</div>
+</div>
+<!-- AI Insights View (Hidden by default) -->
+<div class="hidden space-y-md" id="view-insights">
+<div class="p-lg bg-surface-container-low rounded-xl border border-outline-variant">
+<div class="flex items-center gap-sm mb-md">
+<span class="material-symbols-outlined text-primary" style="font-variation-settings: 'FILL' 1;">auto_awesome</span>
+<h3 class="font-headline-md text-headline-md text-on-surface">Executive Summary</h3>
+</div>
+<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed">
+                        The team discussed the Q3 Project Phoenix release, focusing on edge cluster migration. Key benefits include reduced latency and a 2-week timeline optimization for backend integration.
+                    </p>
+</div>
+<div class="grid grid-cols-1 gap-md">
+<div class="p-md bg-surface-container-lowest border border-outline-variant rounded-xl">
+<h4 class="font-label-md text-label-md text-primary uppercase mb-sm">Key Action Items</h4>
+<ul class="space-y-sm">
+<li class="flex items-start gap-sm">
+<span class="material-symbols-outlined text-secondary scale-75">check_circle</span>
+<span class="font-body-md text-body-md">David to share benchmark reports for edge clusters.</span>
+</li>
+<li class="flex items-start gap-sm">
+<span class="material-symbols-outlined text-secondary scale-75">check_circle</span>
+<span class="font-body-md text-body-md">Sarah to update the stakeholder roadmap.</span>
+</li>
+</ul>
+</div>
+<div class="p-md bg-surface-container-lowest border border-outline-variant rounded-xl">
+<h4 class="font-label-md text-label-md text-tertiary uppercase mb-sm">Sentiment Analysis</h4>
+<div class="flex items-center gap-md">
+<div class="flex-1 h-2 bg-surface-container rounded-full overflow-hidden">
+<div class="h-full bg-secondary w-3/4"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface-variant">75% Positive</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+</main>
+<!-- Floating Action Buttons -->
+<div class="fixed bottom-32 right-md flex flex-col gap-sm items-end z-50">
+<button class="w-12 h-12 rounded-full bg-surface-container-high border border-outline-variant shadow-lg flex items-center justify-center text-on-surface-variant active:scale-95 transition-all">
+<span class="material-symbols-outlined">download</span>
+</button>
+<button class="w-14 h-14 rounded-full bg-primary text-on-primary shadow-2xl flex items-center justify-center active:scale-90 transition-all">
+<span class="material-symbols-outlined text-2xl">edit_note</span>
+</button>
+</div>
+<!-- Sticky Audio Player -->
+<div class="fixed bottom-0 left-0 right-0 glass-player border-t border-outline-variant px-md py-4 z-50">
+<div class="flex flex-col gap-2 max-w-lg mx-auto">
+<!-- Progress Bar -->
+<div class="relative w-full h-1.5 bg-surface-container-highest rounded-full overflow-hidden group cursor-pointer">
+<div class="absolute top-0 left-0 h-full bg-primary w-1/3"></div>
+<div class="absolute top-1/2 -translate-y-1/2 left-1/3 w-3 h-3 bg-primary rounded-full shadow-sm"></div>
+</div>
+<div class="flex justify-between items-center mt-1">
+<span class="font-label-sm text-label-sm text-on-surface-variant">14:02</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">42:12</span>
+</div>
+<!-- Controls -->
+<div class="flex justify-between items-center">
+<button class="p-2 text-on-surface-variant active:scale-90 transition-all">
+<span class="material-symbols-outlined">replay_10</span>
+</button>
+<div class="flex items-center gap-lg">
+<button class="p-2 text-on-surface active:scale-90 transition-all">
+<span class="material-symbols-outlined" style="font-size: 28px;">skip_previous</span>
+</button>
+<button class="w-14 h-14 bg-primary text-on-primary rounded-full flex items-center justify-center shadow-lg active:scale-95 transition-all">
+<span class="material-symbols-outlined" style="font-size: 32px; font-variation-settings: 'FILL' 1;">pause</span>
+</button>
+<button class="p-2 text-on-surface active:scale-90 transition-all">
+<span class="material-symbols-outlined" style="font-size: 28px;">skip_next</span>
+</button>
+</div>
+<button class="p-2 text-on-surface-variant active:scale-90 transition-all">
+<span class="material-symbols-outlined">forward_30</span>
+</button>
+</div>
+<div class="flex justify-center gap-xl mt-1">
+<button class="flex items-center gap-base px-3 py-1 rounded-full bg-surface-container-high active:bg-surface-container-highest">
+<span class="material-symbols-outlined text-sm">speed</span>
+<span class="font-label-sm text-label-sm">1.0x</span>
+</button>
+<button class="flex items-center gap-base px-3 py-1 rounded-full bg-surface-container-high active:bg-surface-container-highest">
+<span class="material-symbols-outlined text-sm">closed_caption</span>
+<span class="font-label-sm text-label-sm">EN</span>
+</button>
+</div>
+</div>
+</div>
+<script>
+        function switchTab(tab) {
+            const transcriptView = document.getElementById('view-transcript');
+            const insightsView = document.getElementById('view-insights');
+            const btnTranscript = document.getElementById('btn-transcript');
+            const btnInsights = document.getElementById('btn-insights');
+
+            if (tab === 'transcript') {
+                transcriptView.classList.remove('hidden');
+                transcriptView.classList.add('block');
+                insightsView.classList.add('hidden');
+                insightsView.classList.remove('block');
+                
+                btnTranscript.classList.add('text-primary', 'font-bold', 'border-b-2', 'border-primary');
+                btnTranscript.classList.remove('text-on-surface-variant');
+                btnInsights.classList.remove('text-primary', 'font-bold', 'border-b-2', 'border-primary');
+                btnInsights.classList.add('text-on-surface-variant');
+            } else {
+                transcriptView.classList.add('hidden');
+                transcriptView.classList.remove('block');
+                insightsView.classList.remove('hidden');
+                insightsView.classList.add('block');
+
+                btnInsights.classList.add('text-primary', 'font-bold', 'border-b-2', 'border-primary');
+                btnInsights.classList.remove('text-on-surface-variant');
+                btnTranscript.classList.remove('text-primary', 'font-bold', 'border-b-2', 'border-primary');
+                btnTranscript.classList.add('text-on-surface-variant');
+            }
+        }
+
+        function seekTo(time) {
+            // Simplified micro-interaction: update active line
+            const lines = document.querySelectorAll('.transcript-line');
+            lines.forEach(line => line.classList.remove('active'));
+            
+            // Find target line (mock logic)
+            event.currentTarget.classList.add('active');
+            
+            // Visual feedback
+            console.log("Seeking to: " + time + "s");
+        }
+
+        // Lightweight atmospheric scroll effect
+        window.addEventListener('scroll', () => {
+            const header = document.querySelector('header');
+            if (window.scrollY > 20) {
+                header.classList.add('shadow-sm');
+            } else {
+                header.classList.remove('shadow-sm');
+            }
+        });
+    </script>
+</body></html>

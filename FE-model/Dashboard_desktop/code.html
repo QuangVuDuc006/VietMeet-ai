@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+
+<html class="light" lang="vi"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>VietMeet AI - Dashboard</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "on-secondary-fixed-variant": "#004e5c",
+                    "on-tertiary-container": "#f6edff",
+                    "on-error-container": "#93000a",
+                    "surface-container-highest": "#dce2f7",
+                    "secondary-fixed": "#acedff",
+                    "surface-tint": "#0053db",
+                    "secondary": "#00687a",
+                    "inverse-on-surface": "#edf0ff",
+                    "on-primary-fixed": "#00174b",
+                    "inverse-primary": "#b4c5ff",
+                    "on-secondary-container": "#006172",
+                    "on-tertiary-fixed-variant": "#5516be",
+                    "on-error": "#ffffff",
+                    "on-surface-variant": "#434655",
+                    "error": "#ba1a1a",
+                    "surface-dim": "#d3daef",
+                    "surface-container-low": "#f1f3ff",
+                    "secondary-fixed-dim": "#4cd7f6",
+                    "primary-container": "#2563eb",
+                    "tertiary-container": "#7d4ce7",
+                    "on-surface": "#141b2b",
+                    "tertiary": "#632ecd",
+                    "background": "#f9f9ff",
+                    "on-background": "#141b2b",
+                    "error-container": "#ffdad6",
+                    "on-tertiary-fixed": "#23005c",
+                    "on-primary": "#ffffff",
+                    "on-primary-container": "#eeefff",
+                    "surface-container": "#e9edff",
+                    "primary-fixed": "#dbe1ff",
+                    "tertiary-fixed": "#e9ddff",
+                    "primary-fixed-dim": "#b4c5ff",
+                    "inverse-surface": "#293040",
+                    "secondary-container": "#57dffe",
+                    "on-secondary": "#ffffff",
+                    "surface-variant": "#dce2f7",
+                    "outline": "#737686",
+                    "surface-bright": "#f9f9ff",
+                    "outline-variant": "#c3c6d7",
+                    "surface": "#f9f9ff",
+                    "tertiary-fixed-dim": "#d0bcff",
+                    "primary": "#004ac6",
+                    "surface-container-high": "#e1e8fd",
+                    "on-tertiary": "#ffffff",
+                    "on-secondary-fixed": "#001f26",
+                    "surface-container-lowest": "#ffffff",
+                    "on-primary-fixed-variant": "#003ea8"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.25rem",
+                    "lg": "0.5rem",
+                    "xl": "0.75rem",
+                    "full": "9999px"
+            },
+            "spacing": {
+                    "xl": "32px",
+                    "lg": "24px",
+                    "2xl": "48px",
+                    "max-width": "1440px",
+                    "gutter": "20px",
+                    "margin-mobile": "16px",
+                    "margin-desktop": "32px",
+                    "sm": "8px",
+                    "base": "4px",
+                    "xs": "4px",
+                    "md": "16px"
+            },
+            "fontFamily": {
+                    "label-md": ["Inter"],
+                    "body-md": ["Inter"],
+                    "body-lg": ["Inter"],
+                    "headline-md": ["Inter"],
+                    "headline-lg-mobile": ["Inter"],
+                    "label-sm": ["Inter"],
+                    "headline-xl": ["Inter"],
+                    "headline-lg": ["Inter"]
+            },
+            "fontSize": {
+                    "label-md": ["12px", {"lineHeight": "16px", "letterSpacing": "0.02em", "fontWeight": "500"}],
+                    "body-md": ["14px", {"lineHeight": "20px", "fontWeight": "400"}],
+                    "body-lg": ["16px", {"lineHeight": "24px", "fontWeight": "400"}],
+                    "headline-md": ["18px", {"lineHeight": "24px", "fontWeight": "600"}],
+                    "headline-lg-mobile": ["20px", {"lineHeight": "28px", "fontWeight": "600"}],
+                    "label-sm": ["11px", {"lineHeight": "14px", "fontWeight": "600"}],
+                    "headline-xl": ["36px", {"lineHeight": "44px", "letterSpacing": "-0.02em", "fontWeight": "700"}],
+                    "headline-lg": ["24px", {"lineHeight": "32px", "letterSpacing": "-0.01em", "fontWeight": "600"}]
+            }
+          },
+        },
+      }
+    </script>
+<style>
+        body { font-family: 'Inter', sans-serif; }
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .glass-panel {
+            background: rgba(255, 255, 255, 0.7);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(229, 231, 235, 0.5);
+        }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #dce2f7; border-radius: 10px; }
+        .transition-soft { transition: all 200ms cubic-bezier(0.4, 0, 0.2, 1); }
+    </style>
+</head>
+<body class="bg-background text-on-background min-h-screen flex overflow-hidden">
+<!-- SideNavBar -->
+<aside class="hidden md:flex flex-col h-screen p-md space-y-base fixed h-full left-0 w-64 bg-surface-container-low border-r border-outline-variant z-40">
+<div class="flex items-center gap-3 px-2 py-4">
+<div class="w-10 h-10 bg-primary-container rounded-xl flex items-center justify-center text-on-primary-container">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">graphic_eq</span>
+</div>
+<div>
+<h1 class="font-headline-md text-headline-md font-bold text-primary">VietMeet AI</h1>
+<p class="font-label-sm text-label-sm text-on-surface-variant opacity-70">Workspace</p>
+</div>
+</div>
+<nav class="flex-1 space-y-1 mt-6">
+<!-- Dashboard Active -->
+<a class="flex items-center gap-3 px-3 py-2.5 bg-primary-container text-on-primary-container font-semibold rounded-lg translate-x-1 transition-transform" href="#">
+<span class="material-symbols-outlined" data-icon="dashboard">dashboard</span>
+<span class="font-label-md text-label-md">Dashboard</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2.5 text-on-surface-variant hover:bg-surface-variant transition-all duration-200 rounded-lg" href="#">
+<span class="material-symbols-outlined" data-icon="mic">mic</span>
+<span class="font-label-md text-label-md">Recordings</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2.5 text-on-surface-variant hover:bg-surface-variant transition-all duration-200 rounded-lg" href="#">
+<span class="material-symbols-outlined" data-icon="sync">sync</span>
+<span class="font-label-md text-label-md">Processing</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2.5 text-on-surface-variant hover:bg-surface-variant transition-all duration-200 rounded-lg" href="#">
+<span class="material-symbols-outlined" data-icon="check_circle">check_circle</span>
+<span class="font-label-md text-label-md">Completed</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2.5 text-on-surface-variant hover:bg-surface-variant transition-all duration-200 rounded-lg" href="#">
+<span class="material-symbols-outlined" data-icon="archive">archive</span>
+<span class="font-label-md text-label-md">Archived</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2.5 text-on-surface-variant hover:bg-surface-variant transition-all duration-200 rounded-lg" href="#">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+<span class="font-label-md text-label-md">Settings</span>
+</a>
+</nav>
+<div class="pt-4 mt-auto border-t border-outline-variant">
+<div class="bg-surface p-3 rounded-xl border border-outline-variant mb-4">
+<div class="flex items-center justify-between mb-2">
+<span class="font-label-sm text-label-sm text-on-surface-variant uppercase">Storage Status</span>
+<span class="material-symbols-outlined text-[16px]" data-icon="cloud_queue">cloud_queue</span>
+</div>
+<div class="w-full bg-surface-container-highest rounded-full h-1.5 mb-1">
+<div class="bg-primary h-1.5 rounded-full" style="width: 75%"></div>
+</div>
+<p class="font-label-sm text-label-sm text-on-surface-variant">15.2 GB / 20 GB used</p>
+</div>
+<button class="w-full py-2.5 bg-primary text-on-primary font-bold rounded-lg hover:opacity-90 active:scale-95 transition-all text-label-md">Upgrade Storage</button>
+</div>
+</aside>
+<!-- Main Content -->
+<main class="flex-1 md:ml-64 h-screen overflow-y-auto bg-background custom-scrollbar">
+<!-- TopNavBar -->
+<header class="sticky top-0 z-30 flex justify-between items-center w-full px-lg h-16 bg-surface/80 backdrop-blur-md border-b border-outline-variant">
+<div class="flex items-center flex-1">
+<h2 class="font-headline-md text-headline-md font-bold text-primary mr-lg hidden lg:block">Dashboard</h2>
+<div class="relative w-full max-w-md">
+<span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant">search</span>
+<input class="w-full pl-10 pr-4 py-2 bg-surface-container-lowest border border-outline-variant rounded-full text-body-md focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all" placeholder="Tìm bản ghi, transcript hoặc nội dung..." type="text"/>
+</div>
+</div>
+<div class="flex items-center gap-4 ml-lg">
+<button class="p-2 text-on-surface-variant hover:bg-surface-container-high rounded-full transition-soft">
+<span class="material-symbols-outlined" data-icon="contrast">contrast</span>
+</button>
+<button class="p-2 text-on-surface-variant hover:bg-surface-container-high rounded-full transition-soft relative">
+<span class="material-symbols-outlined" data-icon="notifications">notifications</span>
+<span class="absolute top-1 right-1 w-2 h-2 bg-error rounded-full"></span>
+</button>
+<div class="w-10 h-10 rounded-full border-2 border-primary-container p-0.5">
+<img class="w-full h-full rounded-full object-cover" data-alt="A professional headshot of a software engineer in a modern minimalist tech office, soft natural lighting, high-energy SaaS professional aesthetic with a clean white and light blue color palette." src="https://lh3.googleusercontent.com/aida-public/AB6AXuDdYM8nxxfvsvgbY96KTA8de-z-ZQ5Ny00O-MljqYACzRRqBG7NMkrBnQDJmEYf-R8lqdblPEt1AvO9f9OEpNY9n_v-kNmCRn82CqtgTpUnpVzTXm2BXIAEy0XTQjPy5GWjKs_UrnmFw8_itlI2tx_lPZPV6iMmAXFFQ8Dx2RuJzDyVLgWT0iXU0TU-k4mCzygATY7sHGmVuJInpqArRe1RjsYE1U0cYwBrY9vyUoj52AUAp_3QEVX0"/>
+</div>
+</div>
+</header>
+<div class="p-lg space-y-lg">
+<!-- Metric Cards -->
+<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-md">
+<div class="bg-surface-container-lowest p-md rounded-xl border border-outline-variant flex items-start gap-4 hover:shadow-lg transition-soft cursor-pointer">
+<div class="w-12 h-12 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">library_music</span>
+</div>
+<div>
+<p class="text-on-surface-variant font-label-md">Tổng bản ghi</p>
+<h3 class="text-headline-lg font-bold text-on-surface">128</h3>
+<p class="text-on-surface-variant text-[11px] mt-1"><span class="text-primary font-bold">+12%</span> vs tháng trước</p>
+</div>
+</div>
+<div class="bg-surface-container-lowest p-md rounded-xl border border-outline-variant flex items-start gap-4 hover:shadow-lg transition-soft cursor-pointer">
+<div class="w-12 h-12 rounded-lg bg-tertiary/10 flex items-center justify-center text-tertiary">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">sync_saved_locally</span>
+</div>
+<div>
+<p class="text-on-surface-variant font-label-md">Đang xử lý</p>
+<h3 class="text-headline-lg font-bold text-on-surface">3</h3>
+<p class="text-on-surface-variant text-[11px] mt-1">Sẽ hoàn tất trong 5p</p>
+</div>
+</div>
+<div class="bg-surface-container-lowest p-md rounded-xl border border-outline-variant flex items-start gap-4 hover:shadow-lg transition-soft cursor-pointer">
+<div class="w-12 h-12 rounded-lg bg-secondary/10 flex items-center justify-center text-secondary">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+</div>
+<div>
+<p class="text-on-surface-variant font-label-md">Đã hoàn tất</p>
+<h3 class="text-headline-lg font-bold text-on-surface">122</h3>
+<p class="text-on-surface-variant text-[11px] mt-1">Sẵn sàng xuất file</p>
+</div>
+</div>
+<div class="bg-surface-container-lowest p-md rounded-xl border border-outline-variant flex items-start gap-4 hover:shadow-lg transition-soft cursor-pointer">
+<div class="w-12 h-12 rounded-lg bg-on-secondary-fixed-variant/10 flex items-center justify-center text-on-secondary-fixed-variant">
+<span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">schedule</span>
+</div>
+<div>
+<p class="text-on-surface-variant font-label-md">Tổng thời lượng</p>
+<h3 class="text-headline-lg font-bold text-on-surface">45h 20m</h3>
+<p class="text-on-surface-variant text-[11px] mt-1">Dung lượng ước tính 4.2GB</p>
+</div>
+</div>
+</div>
+<div class="grid grid-cols-1 xl:grid-cols-3 gap-lg">
+<!-- Left: Main Area -->
+<div class="xl:col-span-2 space-y-lg">
+<!-- Upload Panel -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-2xl p-lg overflow-hidden relative group">
+<div class="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-all">
+<span class="material-symbols-outlined text-[120px]">cloud_upload</span>
+</div>
+<div class="relative z-10">
+<h2 class="font-headline-lg text-headline-lg mb-md text-on-surface">Tải lên bản ghi mới</h2>
+<div class="border-2 border-dashed border-outline-variant rounded-xl p-xl text-center bg-surface hover:bg-primary-container/5 transition-all cursor-pointer group/upload">
+<div class="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-md group-hover/upload:scale-110 transition-transform">
+<span class="material-symbols-outlined text-primary text-3xl">upload_file</span>
+</div>
+<p class="font-body-lg text-body-lg text-on-surface font-semibold">Kéo thả file MP3 vào đây hoặc Click để tải lên</p>
+<p class="font-label-md text-label-md text-on-surface-variant mt-sm">Hỗ trợ MP3, WAV, M4A (Max 500MB)</p>
+</div>
+<div class="mt-lg grid grid-cols-1 md:grid-cols-3 gap-md">
+<div class="space-y-2">
+<label class="font-label-md text-label-md text-on-surface-variant block">Ngôn ngữ chính</label>
+<select class="w-full bg-surface-container-lowest border border-outline-variant rounded-lg py-2 px-3 text-body-md outline-none focus:border-primary">
+<option>Tiếng Việt</option>
+<option>English</option>
+<option>Tiếng Nhật</option>
+</select>
+</div>
+<div class="flex items-center justify-between p-3 border border-outline-variant rounded-lg">
+<div>
+<p class="font-label-md text-label-md text-on-surface">Speaker Diarization</p>
+<p class="text-[11px] text-on-surface-variant">Nhận diện người nói</p>
+</div>
+<div class="w-10 h-6 bg-primary rounded-full relative cursor-pointer shadow-inner">
+<div class="absolute right-1 top-1 w-4 h-4 bg-white rounded-full"></div>
+</div>
+</div>
+<div class="flex items-center justify-between p-3 border border-outline-variant rounded-lg">
+<div>
+<p class="font-label-md text-label-md text-on-surface">AI Summary</p>
+<p class="text-[11px] text-on-surface-variant">Tóm tắt nội dung</p>
+</div>
+<div class="w-10 h-6 bg-primary rounded-full relative cursor-pointer shadow-inner">
+<div class="absolute right-1 top-1 w-4 h-4 bg-white rounded-full"></div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- Recent Recordings Table -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-2xl overflow-hidden">
+<div class="p-md border-b border-outline-variant flex justify-between items-center">
+<h3 class="font-headline-md text-headline-md text-on-surface">Bản ghi gần đây</h3>
+<button class="text-primary font-label-md hover:underline">Xem tất cả</button>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left">
+<thead class="bg-surface-container-low border-b border-outline-variant">
+<tr>
+<th class="px-md py-3 font-label-md text-on-surface-variant uppercase">Tên bản ghi</th>
+<th class="px-md py-3 font-label-md text-on-surface-variant uppercase">Trạng thái</th>
+<th class="px-md py-3 font-label-md text-on-surface-variant uppercase">Thời lượng</th>
+<th class="px-md py-3 font-label-md text-on-surface-variant uppercase">Người nói</th>
+<th class="px-md py-3 font-label-md text-on-surface-variant uppercase">AI Insights</th>
+<th class="px-md py-3 font-label-md text-on-surface-variant uppercase">Ngày tạo</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant">
+<tr class="hover:bg-surface-container transition-colors cursor-pointer group">
+<td class="px-md py-4">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-primary">description</span>
+<div>
+<p class="text-body-md font-semibold text-on-surface">Training Sales K12</p>
+<p class="text-[11px] text-on-surface-variant">training_01.mp3</p>
+</div>
+</div>
+</td>
+<td class="px-md py-4">
+<span class="px-2 py-1 rounded-full bg-secondary-container text-on-secondary-container font-label-sm">Hoàn tất</span>
+</td>
+<td class="px-md py-4 text-body-md">42:15</td>
+<td class="px-md py-4 text-body-md">4 speakers</td>
+<td class="px-md py-4">
+<span class="px-2 py-1 rounded-md bg-tertiary/10 text-tertiary font-label-sm border border-tertiary/20">Summary Ready</span>
+</td>
+<td class="px-md py-4 text-body-md text-on-surface-variant">14/10/2023</td>
+</tr>
+<tr class="hover:bg-surface-container transition-colors cursor-pointer group">
+<td class="px-md py-4">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-tertiary">hourglass_top</span>
+<div>
+<p class="text-body-md font-semibold text-on-surface">Cuộc họp dự án AI</p>
+<p class="text-[11px] text-on-surface-variant">project_ai.mp3</p>
+</div>
+</div>
+</td>
+<td class="px-md py-4">
+<span class="px-2 py-1 rounded-full bg-tertiary-container text-on-tertiary-container font-label-sm">Đang xử lý</span>
+</td>
+<td class="px-md py-4 text-body-md">15:00</td>
+<td class="px-md py-4 text-body-md">2 speakers</td>
+<td class="px-md py-4">
+<span class="px-2 py-1 rounded-md bg-outline-variant/30 text-on-surface-variant font-label-sm">Waiting...</span>
+</td>
+<td class="px-md py-4 text-body-md text-on-surface-variant">Hôm nay</td>
+</tr>
+<tr class="hover:bg-surface-container transition-colors cursor-pointer group">
+<td class="px-md py-4">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-on-surface-variant">audio_file</span>
+<div>
+<p class="text-body-md font-semibold text-on-surface">Podcast Ep 42</p>
+<p class="text-[11px] text-on-surface-variant">podcast_ep42.m4a</p>
+</div>
+</div>
+</td>
+<td class="px-md py-4">
+<span class="px-2 py-1 rounded-full bg-surface-container-highest text-on-surface-variant font-label-sm">Chờ</span>
+</td>
+<td class="px-md py-4 text-body-md">58:30</td>
+<td class="px-md py-4 text-body-md">--</td>
+<td class="px-md py-4">
+<span class="px-2 py-1 rounded-md bg-outline-variant/30 text-on-surface-variant font-label-sm">Queued</span>
+</td>
+<td class="px-md py-4 text-body-md text-on-surface-variant">Hôm nay</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</div>
+<!-- Right Side Panel -->
+<div class="space-y-lg">
+<!-- Processing Queue -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-2xl p-md">
+<div class="flex items-center justify-between mb-md">
+<h3 class="font-headline-md text-headline-md text-on-surface">Hàng đợi xử lý</h3>
+<span class="w-6 h-6 bg-tertiary text-on-tertiary rounded-full flex items-center justify-center text-[10px] font-bold">2</span>
+</div>
+<div class="space-y-4">
+<div class="p-3 bg-surface-container-low rounded-xl border border-outline-variant">
+<div class="flex items-center justify-between mb-2">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary text-[20px]">mic</span>
+<p class="font-label-md text-on-surface truncate max-w-[120px]">Cuộc họp nội bộ.mp3</p>
+</div>
+<span class="text-primary font-bold text-label-sm">65%</span>
+</div>
+<div class="w-full bg-surface-container-highest rounded-full h-2 relative overflow-hidden">
+<div class="absolute inset-0 bg-primary/20 animate-pulse"></div>
+<div class="bg-primary h-full rounded-full transition-all duration-1000" style="width: 65%"></div>
+</div>
+<p class="text-[10px] text-on-surface-variant mt-2">Dự kiến: 2 phút nữa</p>
+</div>
+<div class="p-3 bg-surface-container-low rounded-xl border border-outline-variant">
+<div class="flex items-center justify-between mb-2">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-on-surface-variant text-[20px]">mic</span>
+<p class="font-label-md text-on-surface truncate max-w-[120px]">Phỏng vấn ứng viên.mp3</p>
+</div>
+<span class="text-on-surface-variant font-bold text-label-sm">15%</span>
+</div>
+<div class="w-full bg-surface-container-highest rounded-full h-2">
+<div class="bg-primary h-full rounded-full transition-all duration-1000" style="width: 15%"></div>
+</div>
+<p class="text-[10px] text-on-surface-variant mt-2">Đang khởi tạo AI model...</p>
+</div>
+</div>
+</section>
+<!-- Tips / Info Card -->
+<section class="bg-primary p-lg rounded-2xl text-on-primary relative overflow-hidden">
+<div class="absolute -right-6 -bottom-6 w-32 h-32 bg-on-primary-container/20 rounded-full blur-2xl"></div>
+<div class="relative z-10">
+<h4 class="font-headline-md text-headline-md mb-2">Mẹo tăng tốc</h4>
+<p class="text-body-md opacity-90 leading-relaxed">Sử dụng định dạng file <span class="font-bold">.m4a</span> để giảm dung lượng file tải lên giúp AI xử lý nhanh hơn 20%.</p>
+<button class="mt-md px-4 py-2 bg-on-primary text-primary rounded-lg font-bold text-label-md hover:bg-opacity-90 transition-soft">
+                                Tìm hiểu thêm
+                            </button>
+</div>
+</section>
+<!-- Mini Calendar/Activity placeholder -->
+<section class="bg-surface-container-lowest border border-outline-variant rounded-2xl p-md">
+<h3 class="font-label-md text-on-surface mb-md">Hoạt động trong tuần</h3>
+<div class="flex items-end justify-between gap-1 h-32">
+<div class="w-full bg-primary/10 rounded-t h-[40%]"></div>
+<div class="w-full bg-primary/10 rounded-t h-[60%]"></div>
+<div class="w-full bg-primary/10 rounded-t h-[30%]"></div>
+<div class="w-full bg-primary/40 rounded-t h-[80%]"></div>
+<div class="w-full bg-primary rounded-t h-[95%]"></div>
+<div class="w-full bg-primary/20 rounded-t h-[50%]"></div>
+<div class="w-full bg-primary/10 rounded-t h-[20%]"></div>
+</div>
+<div class="flex justify-between mt-2 text-[10px] text-on-surface-variant">
+<span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span>CN</span>
+</div>
+</section>
+</div>
+</div>
+</div>
+<!-- Footer spacing for mobile nav if needed -->
+<div class="h-16 md:hidden"></div>
+</main>
+<!-- Mobile Bottom NavBar (Hidden on Desktop) -->
+<nav class="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-surface border-t border-outline-variant flex items-center justify-around px-4 z-50">
+<button class="flex flex-col items-center text-primary">
+<span class="material-symbols-outlined">dashboard</span>
+<span class="text-[10px] font-bold">Dashboard</span>
+</button>
+<button class="flex flex-col items-center text-on-surface-variant">
+<span class="material-symbols-outlined">mic</span>
+<span class="text-[10px]">Recordings</span>
+</button>
+<button class="w-12 h-12 -mt-10 bg-primary text-on-primary rounded-full shadow-lg flex items-center justify-center border-4 border-background">
+<span class="material-symbols-outlined">add</span>
+</button>
+<button class="flex flex-col items-center text-on-surface-variant">
+<span class="material-symbols-outlined">analytics</span>
+<span class="text-[10px]">Insights</span>
+</button>
+<button class="flex flex-col items-center text-on-surface-variant">
+<span class="material-symbols-outlined">person</span>
+<span class="text-[10px]">Profile</span>
+</button>
+</nav>
+<script>
+        // Micro-interaction for upload panel
+        const uploadPanel = document.querySelector('.group\\/upload');
+        if (uploadPanel) {
+            uploadPanel.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                uploadPanel.classList.add('bg-primary-container/10', 'border-primary');
+            });
+            uploadPanel.addEventListener('dragleave', () => {
+                uploadPanel.classList.remove('bg-primary-container/10', 'border-primary');
+            });
+        }
+
+        // Search bar focus effect
+        const searchInput = document.querySelector('input[type="text"]');
+        if (searchInput) {
+            searchInput.addEventListener('focus', () => {
+                searchInput.parentElement.classList.add('scale-105');
+                searchInput.parentElement.style.transition = 'transform 0.2s ease';
+            });
+            searchInput.addEventListener('blur', () => {
+                searchInput.parentElement.classList.remove('scale-105');
+            });
+        }
+    </script>
+</body></html>

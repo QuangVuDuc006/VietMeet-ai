@@ -40,6 +40,7 @@ def replace_transcript(
                     start_time=segment.start_time,
                     end_time=segment.end_time,
                     text=segment.text,
+                    original_text=segment.text,
                     confidence=segment.confidence,
                 )
                 for segment in result.segments

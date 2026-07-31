@@ -24,11 +24,13 @@ def make_meeting(**overrides: object) -> Meeting:
 
 
 def make_segment(meeting: Meeting, **overrides: object) -> TranscriptSegment:
+    text = str(overrides.get("text", "Xin chào"))
     values = {
         "meeting": meeting,
         "start_time": 0.0,
         "end_time": 1.5,
-        "text": "Xin chào",
+        "text": text,
+        "original_text": text,
         "confidence": 0.95,
         "sequence_number": 0,
         **overrides,

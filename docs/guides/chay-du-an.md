@@ -1,12 +1,35 @@
-# Hướng dẫn chạy VietMeet AI
+# Chạy VietMeet AI bằng Docker
 
-## Yêu cầu
+Tài liệu này hướng dẫn chạy VietMeet AI trên máy local bằng Docker Desktop.
+Chọn **một** chế độ: GPU (khuyến nghị nếu máy có NVIDIA GPU) hoặc CPU.
 
-- Docker Desktop đang chạy với Linux containers.
-- Máy dùng GPU cần NVIDIA driver, WSL 2 và Docker Desktop GPU support.
-- Chạy lệnh trong thư mục gốc của dự án, nơi có `docker-compose.yml`.
+## 1. Điều kiện trước khi chạy
 
-## Chạy bằng GPU (khuyến nghị)
+1. Mở **Docker Desktop** và đợi trạng thái `Engine running`.
+2. Docker Desktop phải dùng **Linux containers**.
+3. Mở PowerShell tại thư mục gốc dự án — nơi có `docker-compose.yml`.
+4. Tạo file `.env` nếu chưa có:
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+5. Kiểm tra Docker đã sẵn sàng:
+
+   ```powershell
+   docker version
+   ```
+
+Lệnh trên phải hiển thị cả phần `Client` và `Server`. Nếu báo lỗi liên quan đến
+`dockerDesktopLinuxEngine`, hãy mở hoặc khởi động lại Docker Desktop trước khi tiếp tục.
+
+## 2. Chạy bằng GPU NVIDIA (khuyến nghị)
+
+Chế độ này yêu cầu NVIDIA driver, WSL 2 và Docker Desktop đã bật GPU support.
+File `docker-compose.gpu.yml` tự đặt worker thành `cuda`, `float16` và model `small`;
+không cần sửa các biến Whisper trong `.env` để chạy GPU.
+
+### Lần chạy đầu tiên hoặc sau khi clone dự án
 
 ```powershell
 $env:COMPOSE_PARALLEL_LIMIT = "1"
@@ -14,11 +37,32 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml build
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --no-build
 ```
 
-Lần chạy đầu tiên có thể mất nhiều thời gian để tải CUDA image và model Whisper. Những lần sau
-sẽ nhanh hơn nhờ Docker build cache và volume `whisper_model_cache`. Giới hạn build tuần tự giúp
-tránh Docker hết RAM khi đồng thời build image CUDA và các service khác.
+Lần đầu có thể mất thời gian để tải CUDA image và model Whisper. Các lần sau nhanh hơn
+nhờ Docker build cache và volume lưu model.
 
-Kiểm tra GPU bên trong worker:
+### Sau khi sửa code
+
+```powershell
+$env:COMPOSE_PARALLEL_LIMIT = "1"
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml build
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --no-build --force-recreate
+```
+
+`--force-recreate` thay container cũ bằng container dùng image mới. Không cần chạy
+`down` trước; database, API và web vẫn có thể tiếp tục chạy trong lúc worker được thay.
+
+### Khi thay đổi Dockerfile GPU hoặc gặp lỗi thiếu thư viện CUDA
+
+Nếu worker báo `Library libcublas.so.12 is not found or cannot be loaded`, build lại sạch
+cache riêng worker rồi thay worker:
+
+```powershell
+$env:COMPOSE_PARALLEL_LIMIT = "1"
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml build --no-cache worker
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --no-build --force-recreate worker
+```
+
+Kiểm tra Docker đã cấp GPU cho worker:
 
 ```powershell
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec worker python -c "import ctranslate2; print(ctranslate2.get_cuda_device_count())"
@@ -26,9 +70,9 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec worker pytho
 
 Kết quả mong đợi là `1` hoặc lớn hơn.
 
-## Chạy bằng CPU
+## 3. Chạy bằng CPU
 
-Trong `.env`, đặt:
+Trong `.env`, bảo đảm chỉ có một khai báo cho mỗi biến sau:
 
 ```env
 WHISPER_DEVICE=cpu
@@ -36,18 +80,17 @@ WHISPER_COMPUTE_TYPE=int8
 WHISPER_MODEL_SIZE=small
 ```
 
-Đảm bảo mỗi biến trên chỉ xuất hiện một lần trong `.env`; nếu khai báo trùng, giá trị cuối cùng sẽ
-được sử dụng.
-
-Sau đó chạy:
+Sau đó build và chạy:
 
 ```powershell
 docker compose up -d --build
 ```
 
-CPU không yêu cầu NVIDIA runtime nhưng xử lý âm thanh sẽ chậm hơn GPU.
+CPU không cần NVIDIA runtime nhưng xử lý âm thanh chậm hơn GPU.
 
-## Địa chỉ sử dụng
+## 4. Mở ứng dụng
+
+Sau khi các container đã chạy, truy cập:
 
 | Thành phần | Địa chỉ |
 | --- | --- |
@@ -57,44 +100,51 @@ CPU không yêu cầu NVIDIA runtime nhưng xử lý âm thanh sẽ chậm hơn 
 | API health check | <http://localhost:8000/health> |
 | PostgreSQL | `127.0.0.1:5432` |
 
-Sau khi chạy Compose, mở <http://localhost:3000>, chọn file WAV, MP3 hoặc M4A rồi tạo bản ghi.
+Nếu vừa cập nhật giao diện mà trình duyệt chưa đổi, hard refresh bằng `Ctrl + F5`.
 
-## Kiểm tra trạng thái
+## 5. Kiểm tra trạng thái và log
 
 GPU mode:
 
 ```powershell
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml ps
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml ps --all
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml logs -f worker
 ```
 
 CPU mode:
 
 ```powershell
-docker compose ps
+docker compose ps --all
 docker compose logs -f worker
 ```
 
-Các service `db`, `api`, `worker` và `web` cần ở trạng thái `Up`; service `migrate` hoàn tất bình
-thường với trạng thái `Exited (0)`.
+Các service `db`, `api`, `worker` và `web` cần có trạng thái `Up`; `api` và `web` nên
+healthy. Service `migrate` chạy migration một lần rồi có trạng thái `Exited (0)`, đây là
+bình thường.
 
-## Khởi động lại sau khi sửa code
+Thoát chế độ xem log bằng `Ctrl + C`; các container vẫn chạy nền.
 
-GPU mode:
+## 6. Khi xử lý audio thất bại
 
-```powershell
-$env:COMPOSE_PARALLEL_LIMIT = "1"
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml build
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --no-build --force-recreate
-```
-
-CPU mode:
+Thông báo `Speech-to-text processing failed` nghĩa là web/API đã nhận file, nhưng worker
+gặp lỗi ở bước chuyển giọng nói thành văn bản. Xem nguyên nhân bằng log worker:
 
 ```powershell
-docker compose up -d --build --force-recreate
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml logs --tail 150 worker
 ```
 
-## Dừng dự án
+Lệnh trên dành cho GPU; nếu đang ở CPU mode, bỏ hai phần `-f ...` của file GPU.
+Một số tình huống thường gặp:
+
+- `CUDA devices: 0`: Docker Desktop chưa cấp GPU hoặc đang chạy sai chế độ Compose. Chạy
+  lại theo phần GPU và kiểm tra lệnh `ctranslate2` ở trên.
+- `libcublas.so.12 is not found`: làm theo phần build sạch worker GPU ở mục 2.
+- `model is unavailable`: kiểm tra mạng, sau đó theo dõi `logs -f worker` để model tải xong.
+- API/web không mở được: kiểm tra `ps --all` và log `api` hoặc `web`.
+
+## 7. Dừng và chạy lại dự án
+
+Dừng container nhưng giữ database, uploads và model cache:
 
 GPU mode:
 
@@ -108,14 +158,5 @@ CPU mode:
 docker compose down
 ```
 
-Các lệnh trên không xóa dữ liệu PostgreSQL hoặc model cache. Chỉ dùng tùy chọn `-v` khi thực sự
-muốn xóa các volume và dữ liệu đã lưu.
-
-## Lỗi thường gặp
-
-- `CUDA devices: 0`: worker chưa được chạy với `docker-compose.gpu.yml`, hoặc Docker Desktop chưa
-  được cấp quyền truy cập GPU.
-- `model is unavailable`: kiểm tra `docker compose ... logs worker`; thường do cấu hình CUDA hoặc
-  quá trình tải model chưa hoàn thành.
-- Không mở được web: chạy `docker compose ... ps` và xác nhận `api` cùng `web` đang healthy.
-- Sau khi thay đổi source mà hành vi chưa đổi: rebuild image với `--build --force-recreate`.
+Để chạy lại, dùng lại lệnh trong mục 2 hoặc mục 3. Không dùng `-v` trừ khi thực sự muốn
+xóa toàn bộ Docker volumes, bao gồm database và model cache.

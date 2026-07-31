@@ -294,5 +294,7 @@ def test_cors_uses_explicit_local_vite_allowlist(
 
     assert response.headers.get("access-control-allow-origin") == expected_allow_origin
     if expected_allow_origin is not None:
-        assert response.headers["access-control-allow-methods"] == "GET, POST, OPTIONS"
+        assert (
+            response.headers["access-control-allow-methods"] == "DELETE, GET, PATCH, POST, OPTIONS"
+        )
         assert response.headers.get("access-control-allow-credentials") != "true"

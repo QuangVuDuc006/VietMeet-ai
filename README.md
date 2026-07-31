@@ -1,323 +1,399 @@
 # VietMeet AI
 
-VietMeet AI is a local Vietnamese meeting transcription MVP. It contains a FastAPI upload/status
-API, a durable PostgreSQL worker queue, FFmpeg preprocessing, faster-whisper VAD and bounded
-chunking, timestamped transcript persistence, a React/Vite frontend, a reproducible offline STT
-evaluation runner, SQLAlchemy, Alembic, and test/lint tooling.
+**A local-first web application for turning Vietnamese meeting audio into editable, timestamped transcripts.**
 
-Vietnamese quick start: [Hướng dẫn chạy dự án](docs/guides/chay-du-an.md).
-Repository conventions: [repository layout](docs/architecture/repository-layout.md).
+VietMeet AI accepts meeting recordings, processes them asynchronously with a local
+`faster-whisper` model, and provides a browser workspace for reviewing audio, searching and
+editing transcript segments, exporting results, and managing recordings.
 
-The asynchronous MVP pipeline is:
+<!-- Add a verified screenshot or short demo GIF of the current application here. -->
 
-```text
-upload + validation
--> HTTP 202 queued
--> PostgreSQL worker claim
--> mono 16 kHz PCM WAV preprocessing
--> VAD + bounded Vietnamese Whisper transcription
--> absolute timestamp merge
--> timestamped transcript persistence
--> completed / no_speech / failed
+## Overview
+
+Meeting recordings are useful only when people can revisit the right moment quickly. VietMeet AI
+turns Vietnamese WAV, MP3, and M4A files into timestamped transcript segments, then keeps the
+audio, transcript, processing state, and recording lifecycle in one local workspace.
+
+The project is designed for developers and technical users who want a self-hosted Vietnamese
+speech-to-text workflow with a visible processing pipeline. It uses a FastAPI API, PostgreSQL-backed
+jobs, FFmpeg normalization, and a separate worker so uploads return promptly while transcription
+runs in the background.
+
+## Key Features
+
+### Recording and workspace management
+
+- Upload WAV, MP3, or M4A audio with an optional title. The default server-side limit is 100 MiB.
+- Queue two browser uploads at once by default, with per-file progress plus cancel, retry, and
+  remove controls.
+- Track queued, running, completed, and failed transcription jobs with stage-aware progress,
+  including a distinct no-speech outcome.
+- Browse active recordings, inspect a recording detail page, archive and restore terminal records,
+  or permanently delete a recording and its local artifacts.
+- Filter, search, sort, paginate, and bulk archive or delete recordings from the library.
+- Retry a failed recording after validating that its original audio is still available.
+
+### Transcript experience
+
+- Play the stored audio with byte-range support; select a transcript segment to seek to its
+  timestamp and follow the currently playing segment.
+- Search transcript text in the browser, navigate among matches, and keep the active result in
+  view.
+- Edit the text of completed transcript segments while retaining the original recognized text and
+  an edited-state indicator.
+- Export a completed transcript as timestamped TXT, SubRip (`.srt`), or JSON.
+- Persist a light or dark interface preference in the browser and check the local API health from
+  the settings page.
+
+### Speech-to-text pipeline
+
+- Validate upload content with `ffprobe` rather than trusting MIME types or filenames, then store
+  it under a server-generated UUID key.
+- Normalize audio with FFmpeg to verified mono, 16 kHz PCM WAV before inference.
+- Run Vietnamese `faster-whisper` inference with configurable model, device, compute type, VAD,
+  beam size, timeout, and bounded chunking settings.
+- Merge chunk-level output back onto the original audio timeline and persist the transcript and
+  terminal job state atomically.
+
+### Operational foundations
+
+- Use PostgreSQL FIFO job claims with `FOR UPDATE SKIP LOCKED`; job progress is persisted rather
+  than held in process memory.
+- Restrict the local worker to one process-level PostgreSQL advisory lock, which makes ownership of
+  the loaded model and optional GPU explicit.
+- Provide CPU and optional NVIDIA GPU Docker Compose configurations, with a persistent model-cache
+  volume for the worker.
+
+## Example Workflow
+
+1. Upload a Vietnamese meeting recording from the web workspace and optionally name it.
+2. The API validates and stores the original file, creates a meeting and a pending job, then returns
+   immediately.
+3. The worker claims the job, converts the audio to canonical WAV, runs VAD and speech recognition,
+   then writes timestamped segments to PostgreSQL.
+4. The browser polls the job status and opens the completed recording. A no-speech recording is
+   represented as a completed transcript with no segments.
+5. Review audio and transcript together, search or correct individual segments, download an export,
+   archive the recording, or delete its local data.
+
+## How It Works
+
+```mermaid
+flowchart LR
+    B[Browser] --> W[React web client]
+    W -->|/api| A[FastAPI API]
+    A -->|meeting metadata & job| P[(PostgreSQL)]
+    A -->|validated original audio| S[(Private local storage)]
+
+    P -->|FIFO claim| X[STT worker]
+    X -->|read/write audio| S
+    X --> F[FFmpeg / ffprobe]
+    F --> T[faster-whisper]
+    T -->|timestamped transcript & status| P
 ```
 
-## Vietnamese STT Benchmark
+The Compose deployment serves the built React application through Nginx, which proxies `/api` to
+FastAPI. In local frontend development, Vite proxies the same path to the API at port `8000`.
 
-A reproducible 100-sample subset of the VIVOS test split (seed 42) was evaluated with
-faster-whisper `small` on CUDA/`float16`, using language `vi`, beam size 5, and a 0.6-second
-timestamp tolerance.
+### Processing lifecycle
 
-| Scoring mode | WER | CER |
-| --- | ---: | ---: |
-| Strict | 28.16% | 12.54% |
-| Normalized | 21.75% | 10.67% |
-| Semantic-normalized | 21.13% | 10.01% |
+```text
+upload validation
+  -> pending / queued
+  -> audio_preprocessing
+  -> audio_preprocessed
+  -> speech_to_text
+  -> transcript_merge
+  -> transcript_persistence
+  -> completed / transcript_completed | completed / no_speech | failed
+```
 
-The run achieved a 0.0870 real-time factor across 379.380 seconds of audio, with 32.994 seconds of
-inference and 0 failed samples. See the [detailed benchmark](docs/benchmarks/stt_vivos_baseline.md).
+The API does not load the speech model. The worker lazily initializes its process-local model on
+the first claimed job and reuses it for later jobs. If the worker starts after an interruption, jobs
+left in the running state are marked as interrupted instead of being silently retried.
 
-## Prerequisites
+## AI / Speech-to-Text Pipeline
+
+| Stage | Implementation |
+| --- | --- |
+| Input | Valid WAV, MP3, or M4A uploads; default maximum size is 100 MiB. |
+| Validation and storage | Streaming upload limit, filename sanitization, `ffprobe` verification, and UUID-keyed private local storage. |
+| Preprocessing | FFmpeg produces mono, 16 kHz, signed 16-bit PCM WAV and `ffprobe` verifies the generated file. The default maximum duration is four hours. |
+| Inference | `faster-whisper` runs with Vietnamese (`vi`) as the configured language. Default local settings use the `small` model on CPU with `int8` compute. |
+| Long audio | Built-in VAD and configurable 300-second windows with 5-second overlap are enabled by default. Segment timestamps are restored to the source timeline and overlaps are reconciled. |
+| Output | Ordered segments with start/end timestamps and text are saved to PostgreSQL. The recognized language and model name are returned with the transcript. |
+
+The repository integrates an external Whisper implementation; it does not train or fine-tune a
+speech model.
+
+## Architecture and Technical Choices
+
+| Area | Approach | Why it matters |
+| --- | --- | --- |
+| HTTP API | FastAPI with Pydantic schemas and explicit client-safe errors | Separates synchronous validation from long-running STT work. |
+| Job processing | PostgreSQL job table, FIFO claim query, `SKIP LOCKED`, and an advisory lock | Provides durable job state and avoids two local workers owning the same model/GPU. |
+| Persistence | SQLAlchemy models and Alembic migrations | Keeps meetings, jobs, transcript segments, and archival state versioned in PostgreSQL. |
+| Audio handling | FFmpeg / ffprobe with canonical WAV output | Gives the STT layer a predictable input format and verifies media before and after conversion. |
+| Transcript integrity | Absolute timestamp merging and atomic transcript replacement | Prevents partial transcript writes from being presented as completed work. |
+| Browser delivery | React + TypeScript + Vite; Nginx in Compose | Supports fast local iteration and same-origin API requests in the containerized stack. |
+
+## Tech Stack
+
+| Layer | Technology | Purpose |
+| --- | --- | --- |
+| Web client | React 19, TypeScript, Vite | Recording workspace, upload queue, job progress, and transcript UI. |
+| API | FastAPI, Pydantic, Uvicorn | REST endpoints, upload validation, job status, transcript and audio access. |
+| Background processing | Python 3.11, `faster-whisper` | Local Vietnamese speech recognition and long-audio processing. |
+| Media | FFmpeg and ffprobe | Audio validation, normalization, and metadata verification. |
+| Data | PostgreSQL 16, SQLAlchemy 2, Alembic | Durable meetings, jobs, transcript segments, and schema migrations. |
+| Containers | Docker Compose, Nginx | Local multi-service stack and static frontend delivery. |
+| Quality tooling | Pytest, Vitest, Testing Library, Ruff | Backend and frontend automated checks. |
+
+## Quick Start
+
+### Prerequisites
+
+For the containerized setup:
+
+- Docker Desktop or Docker Engine with Docker Compose v2.
+
+For direct local development:
 
 - Python 3.11
-- Node.js 22 for direct frontend development
+- Node.js 22
 - PostgreSQL 16
 - FFmpeg and `ffprobe`
-- Docker and Docker Compose for the containerized setup
 
-Confirm the local media tools are available with `ffmpeg -version` and `ffprobe -version`. The
-Docker image installs both. Missing tools produce client-safe errors; subprocess output and private
-paths are not returned by the API.
+### Run the containerized CPU stack
 
-## Local setup
+```bash
+git clone https://github.com/QuangVuDuc006/VietMeet-ai.git vietmeet-ai
+cd vietmeet-ai
+cp .env.example .env
+docker compose up --build
+```
+
+On Windows PowerShell, replace the copy command with:
 
 ```powershell
 Copy-Item .env.example .env
+```
+
+Compose starts PostgreSQL, runs Alembic migrations, starts the API and a single STT worker, and
+serves the web client through Nginx. Open [http://localhost:3000](http://localhost:3000). The API
+is available at [http://localhost:8000](http://localhost:8000), with interactive documentation at
+[http://localhost:8000/docs](http://localhost:8000/docs).
+
+The model is downloaded on first use. Stop the stack with `docker compose down`.
+
+### Optional GPU worker
+
+The GPU override changes only the worker to CUDA with `float16` compute. It requires a compatible
+NVIDIA driver and NVIDIA Container Toolkit.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build --force-recreate
+```
+
+### Run services directly for development
+
+Create the root environment file, start PostgreSQL, then install the backend:
+
+```powershell
+Copy-Item .env.example .env
+docker compose up -d db
+
 Set-Location backend
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-Set-Location ..
-docker compose up -d db
-Set-Location backend
 alembic upgrade head
 uvicorn vietmeet.api.main:app --reload
 ```
 
-In a second terminal, start the single local worker:
-
-```powershell
-python scripts/run_stt_worker.py
-```
-
-In a third terminal, start the frontend:
-
-```powershell
-Set-Location frontend
-npm install
-npm run dev
-```
-
-On macOS or Linux, activate with `source .venv/bin/activate` and copy the environment file with
-`cp .env.example .env`. `DATABASE_URL` is the single source of truth for the API and Alembic and
-must use the psycopg 3 SQLAlchemy driver.
-
-The frontend is at <http://localhost:5173>. The API is at <http://localhost:8000>, health is at
-<http://localhost:8000/health>, and interactive documentation is at
-<http://localhost:8000/docs>.
-
-## Upload and transcript API
-
-```powershell
-curl.exe -X POST http://localhost:8000/api/v1/meetings `
-  -F "file=@meeting.wav" `
-  -F "title=Weekly sync"
-```
-
-The required `file` field accepts WAV, MP3, or M4A up to 100 MiB. The optional title is limited to
-255 characters. The service does not trust MIME types or client filenames: it streams to private
-storage under a UUID key, enforces the limit while writing, and verifies the media with `ffprobe`.
-It then returns before FFmpeg preprocessing or STT begins.
-
-A successful upload returns HTTP 202:
-
-```json
-{
-  "meeting_id": "<uuid>",
-  "job_id": "<uuid>",
-  "status": "pending",
-  "stage": "queued",
-  "progress": 0
-}
-```
-
-Poll without overlapping requests:
-
-```powershell
-curl.exe -i http://localhost:8000/api/v1/jobs/<job-uuid>
-```
-
-Pending/running responses include `Cache-Control: no-store` and `Retry-After: 1`. The body contains
-`job_id`, `meeting_id`, `status`, the last truthful `stage`, monotonic `progress`, and either a
-client-safe `error` object or null. Completed transcripts and terminal no-speech jobs reach
-progress 100. Failed jobs retain the last completed stage/progress and are not retried
-automatically.
-
-Fetch the ordered transcript with:
-
-```powershell
-curl.exe http://localhost:8000/api/v1/meetings/<meeting-uuid>/transcript
-```
-
-`GET /api/v1/meetings/{meeting_id}/transcript` returns 404 for an unknown meeting, 409
-`transcript_not_ready` while processing, and 409 `transcript_unavailable` after failure. A terminal
-no-speech job returns HTTP 200 with `segments: []`. Successful speech returns the detected
-language, configured model name, and ordered absolute segment timestamps/text. Storage keys, raw
-model metadata, and internal errors are never exposed.
-
-## Speech-to-text configuration
-
-The API never loads Whisper. The worker lazily initializes one process-local model on its first
-claimed job and reuses it. The trusted settings are:
-
-- `WHISPER_MODEL_SIZE` (`tiny`, `base`, `small`, `medium`, `large-v3`, or another compatible model)
-- `WHISPER_DEVICE` (`auto`, `cpu`, or `cuda`)
-- `WHISPER_COMPUTE_TYPE` (`auto`, `float16`, `int8`, `int8_float16`, or `float32`)
-- `WHISPER_LANGUAGE` (defaults to `vi`)
-- `WHISPER_BEAM_SIZE` (defaults to 5)
-- `WHISPER_MODEL_CACHE_DIR` (optional persistent cache location)
-- `WHISPER_TIMEOUT_SECONDS` (defaults to 1800)
-- `STT_VAD_ENABLED`, `STT_VAD_THRESHOLD`, `STT_VAD_MIN_SPEECH_DURATION_MS`,
-  `STT_VAD_MIN_SILENCE_DURATION_MS`, and `STT_VAD_SPEECH_PAD_MS`
-- `STT_CHUNK_ENABLED`, `STT_MAX_CHUNK_SECONDS`, and `STT_CHUNK_OVERLAP_SECONDS`
-- `STT_WORKER_POLL_SECONDS`
-
-The documented local and Compose defaults are `small`, CPU, and `int8`. The GPU override uses
-`small`, CUDA, and `float16` on the target RTX 3050 with 6 GB VRAM.
-GPU support requires a compatible NVIDIA driver and NVIDIA Container Toolkit. It remains optional;
-startup, health, migrations, tests, and the default Compose command do not require it.
-
-The local MVP enables faster-whisper's built-in VAD and bounded chunking. The selected worker
-values are threshold 0.5, minimum speech 0 ms, minimum silence 2000 ms, speech padding 400 ms,
-maximum chunk duration 300 seconds, and overlap 5 seconds. They passed the controlled RTX 3050
-VIVOS comparison and a deterministic 625-second multi-seam diagnostic. They remain configurable
-and should be re-benchmarked before changing hardware, changing the values, or treating them as
-general production defaults. Chunk timestamps are restored to the original audio timeline,
-overlap duplicates are removed, and only a bounded final decoder-end padding may be clamped. An
-ambiguous seam receives at most one speech-anchored secondary decode before the same strict merge
-validation is reapplied. Word timestamps remain disabled. Confidence remains null because the
-baseline does not invent a calibrated value from Whisper diagnostics.
-
-## Docker Compose, GPU mode, and model cache
-
-CPU mode uses the compact `python:3.11-slim` image and requires no NVIDIA runtime:
-
-```powershell
-docker compose up --build
-```
-
-Compose starts PostgreSQL, a one-shot migration service, the API, the single worker, and the nginx
-frontend. Open <http://localhost:3000>. All published ports bind only to `127.0.0.1`; the
-unauthenticated upload and GPU inference flow is for local/recruiter-demo use only.
-
-GPU mode uses the separate `Dockerfile.gpu`, grants only the worker all configured GPUs with modern
-Compose `gpus: all` syntax, and includes CUDA 12.3, cuBLAS for CUDA 12, and cuDNN 9:
-
-```bash
-docker compose \
-  -f docker-compose.yml \
-  -f docker-compose.gpu.yml \
-  up --build --force-recreate
-```
-
-Before starting the application, verify that Docker can expose the host GPU through the same pinned
-CUDA runtime image:
-
-```bash
-docker run --rm --gpus all nvidia/cuda:12.3.2-cudnn9-runtime-ubuntu22.04 nvidia-smi
-```
-
-After GPU Compose starts, verify CTranslate2 from inside the worker container:
-
-```bash
-docker compose \
-  -f docker-compose.yml \
-  -f docker-compose.gpu.yml \
-  exec worker python -c "import ctranslate2; print('CUDA devices:', ctranslate2.get_cuda_device_count())"
-```
-
-Expected output on the target machine is `CUDA devices: 1`. If it remains zero, confirm Docker
-Desktop GPU support, WSL 2 integration, the NVIDIA driver, and NVIDIA Container Toolkit before
-troubleshooting the application.
-
-Validate the effective configurations without starting services:
-
-```bash
-docker compose config
-docker compose \
-  -f docker-compose.yml \
-  -f docker-compose.gpu.yml \
-  config
-```
-
-Both worker modes mount the named `whisper_model_cache` volume at `/app/model-cache`, so the slower
-first-use download survives container restarts. Model weights are not downloaded during image
-build and model artifacts are ignored by Git. Uploaded originals and processed WAVs remain private
-under the shared storage mount. The web container proxies `/api` to FastAPI, so production Compose
-uses same-origin requests; explicit local Vite origins are the only default CORS exceptions.
-
-## Offline STT evaluation
-
-Task 6 adds a persistence-free evaluator under `backend/src/vietmeet/evaluation/`. It calls the same lazy
-`SpeechToTextService` model adapter as production, but reads raw model segments so timestamp
-integrity can be reported without clamping or repair. It does not create meetings, jobs, or
-transcript rows. VAD and word timestamps remain disabled.
-
-Dataset annotation and setup instructions are in
-`backend/benchmarks/datasets/stt_baseline/README.md`. Run the following commands from `backend/`.
-No real audio or reference transcript is bundled.
-After creating and validating the held-out dataset, run the stable GPU configuration with:
-
-```powershell
-python scripts/evaluate_stt.py `
-  --manifest benchmarks/datasets/stt_baseline/manifest.jsonl `
-  --model-size base `
-  --device cuda `
-  --compute-type float16 `
-  --language vi `
-  --beam-size 5 `
-  --dataset-version <immutable-version> `
-  --output-dir artifacts/evaluation
-```
-
-Every run writes an isolated directory containing configuration and environment metadata,
-corpus/category metrics, per-sample JSONL, a Markdown report, worst-CER samples, timestamp failures,
-and inference failures. Strict scoring uses NFC, lowercase, and collapsed whitespace. Normalized
-scoring additionally replaces Unicode punctuation with word separators. Corpus WER and CER come
-from corpus edit counts, not averages of sample percentages.
-
-Task 6 legacy CLI defaults, metrics, artifacts, and raw timestamp behavior remain unchanged.
-Task 7 adds opt-in `--chunking` and `--vad` modes plus the separate
-`scripts/compare_stt_runs.py` gate. On the frozen VIVOS100 manifest, both the chunked no-VAD and
-chunked VAD candidates passed all quality, controlled RTX 3050 RTF, failure, and timestamp gates.
-The selected VAD profile also passed the retained 625-second synthetic multi-seam diagnostic. See the
-[VAD/chunking comparison](docs/benchmarks/stt_vad_comparison.md). Known raw legacy timestamp
-problems remain structured evaluation output rather than being silently repaired.
-
-## Database and job behavior
-
-Revision `0001_initial_database` creates meetings, jobs, and transcript segments. Revision
-`0002_audio_preprocessing` adds the canonical audio key and verified metadata. Revision
-`0003_vietnamese_speech_to_text` adds language probability, model and completion metadata and
-tightens transcript constraints to non-empty text and strictly positive segment durations.
-Revision `0004_async_processing_jobs` adds safe error codes, normalizes legacy job state, and adds
-the `(status, created_at)` FIFO claim index.
-Segments have a meeting foreign key with deletion cascade, a meeting index, and a unique
-`(meeting_id, sequence_number)` constraint.
-
-The PostgreSQL worker claims one pending job in a short `FOR UPDATE SKIP LOCKED` transaction, then
-processes it outside the claim transaction:
-
-```text
-pending / queued / 0
--> running / audio_preprocessing / 10
--> running / audio_preprocessed / 25
--> running / speech_to_text / 30..90
--> running / transcript_merge / 92
--> running / transcript_persistence / 95
--> completed / transcript_completed | no_speech / 100
-```
-
-Inference and validation happen outside a database transaction. Transcript replacement and the
-terminal state commit atomically. A failed job preserves its last truthful stage/progress and a
-client-safe error code/message. Worker startup marks abandoned running jobs as
-`worker_interrupted`; it never silently retries GPU work. Before recovery, the production worker
-acquires one PostgreSQL session-level advisory lock for its lifetime. A second worker exits without
-changing active job state, keeping the local single-model/single-GPU ownership rule explicit.
-
-## Quality checks
+In a second terminal, activate the same backend environment and run the worker:
 
 ```powershell
 Set-Location backend
+.\.venv\Scripts\Activate.ps1
+python scripts/run_stt_worker.py
+```
+
+In a third terminal, run the frontend development server:
+
+```powershell
+Set-Location frontend
+npm ci
+npm run dev
+```
+
+Open [http://localhost:5173](http://localhost:5173). On macOS or Linux, use `cp .env.example .env`
+and activate the Python environment with `source .venv/bin/activate`.
+
+### Build the frontend
+
+```bash
+cd frontend
+npm run build
+```
+
+The Docker frontend image also performs this build and serves the resulting static files through
+Nginx.
+
+## Configuration
+
+Copy [`.env.example`](.env.example) to `.env` and adjust values for the local environment. The
+following settings are the ones most likely to be changed. Do not commit real credentials or model
+cache paths.
+
+| Variable | Required | Description | Safe example / default |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | No (local default) | SQLAlchemy connection string used by the API, worker, and Alembic. | `postgresql+psycopg://vietmeet:vietmeet@localhost:5432/vietmeet` |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | No (Compose defaults) | Initializes the PostgreSQL container. | `vietmeet` / `vietmeet` / `vietmeet` |
+| `UPLOAD_DIRECTORY`, `PROCESSED_AUDIO_DIR` | No | Private directories for originals and normalized WAV files. | `storage/uploads`, `storage/processed` |
+| `MAX_UPLOAD_SIZE_BYTES` | No | Streaming upload limit enforced by the API. | `104857600` |
+| `MAX_AUDIO_DURATION_SECONDS` | No | Maximum duration accepted after preprocessing. | `14400` |
+| `FFMPEG_BINARY`, `FFPROBE_BINARY`, `FFMPEG_TIMEOUT_SECONDS` | No | Media-tool locations and preprocessing timeout. | `ffmpeg`, `ffprobe`, `300` |
+| `WHISPER_MODEL_SIZE` | No | Compatible faster-whisper model to load in the worker. | `small` |
+| `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE` | No | Inference device and precision. | `cpu`, `int8` |
+| `WHISPER_LANGUAGE`, `WHISPER_BEAM_SIZE`, `WHISPER_TIMEOUT_SECONDS` | No | Recognition language, decoder beam size, and job timeout. | `vi`, `5`, `1800` |
+| `WHISPER_MODEL_CACHE_DIR` | No | Optional persistent model-download directory. | Empty uses the library default. |
+| `STT_VAD_*`, `STT_CHUNK_*` | No | VAD and long-audio chunking controls. | VAD enabled; 300-second chunks with 5-second overlap. |
+| `STT_WORKER_POLL_SECONDS` | No | Delay between empty-queue polls. | `1` |
+| `CORS_ALLOWED_ORIGINS` | No | Explicit JSON allowlist for browser origins in direct local development. | `["http://localhost:5173"]` |
+
+The Compose configuration supplies container-specific storage paths and database hostnames. Keep
+the root `.env` file when switching between direct development and Compose so those values can be
+adjusted in one place.
+
+## Using the API
+
+The web client is the primary interface, but the REST API is documented at `/docs`. A typical
+request flow is:
+
+```bash
+# Create a meeting and receive a queued job (macOS/Linux curl syntax)
+curl -X POST http://localhost:8000/api/v1/meetings \
+  -F "file=@meeting.wav" \
+  -F "title=Weekly sync"
+
+# Poll the returned job ID
+curl http://localhost:8000/api/v1/jobs/<job-id>
+
+# Read its completed transcript
+curl http://localhost:8000/api/v1/meetings/<meeting-id>/transcript
+```
+
+On PowerShell, use `curl.exe` in place of `curl`. The API also supports listing meetings, audio
+streaming, archive/restore, retrying failed meetings, deleting terminal meetings, editing a
+transcript segment, and exporting `txt`, `srt`, or `json`.
+
+## Testing and Evaluation
+
+Run the backend checks from `backend/`:
+
+```powershell
 ruff check .
 ruff format --check .
 pytest
-git diff --check
-Set-Location ..\frontend
+```
+
+Run the frontend checks from `frontend/`:
+
+```powershell
 npm run lint
 npm run typecheck
 npm test
 npm run build
 ```
 
-Tests use in-memory SQLite, temporary storage, generated media fixtures, and injected fake Whisper
-outputs. Default tests never instantiate or download a real model. Real FFmpeg tests skip when the
-local tools are unavailable. PostgreSQL migrations and a real upload should also be exercised via
-Compose before release.
+Backend tests cover models, upload and preprocessing behavior, job processing, API routes,
+transcript persistence, exports, and evaluation utilities. Frontend tests cover API parsing, UI
+components, upload queue behavior, navigation, and transcript interactions. FFmpeg-specific tests
+skip when the required local media tools are unavailable.
 
-## Current limitations
+### Offline Vietnamese STT baseline
 
-This MVP does not include speaker diarization UI, summary generation, action items,
-authentication, public deployment, live transcription, Redis, Celery, fine-tuning, waveform
-editing, or multi-worker GPU scheduling. It deliberately keeps uploads, PostgreSQL, the frontend,
-and GPU inference on a loopback-only local Compose network.
+The repository includes a persistence-free evaluation runner and versioned manifests for offline
+speech-to-text comparison. Its documented 100-sample VIVOS test-split baseline used
+`faster-whisper` 1.2.1 with the `small` model, CUDA, `float16`, Vietnamese, and beam size 5:
+
+| Metric | Result |
+| --- | ---: |
+| Strict WER / CER | 28.16% / 12.54% |
+| Normalized WER / CER | 21.75% / 10.67% |
+| Semantic-normalized WER / CER | 21.13% / 10.01% |
+| Real-time factor | 0.0870 |
+| Evaluated audio / failed samples | 379.380 s / 0 |
+
+See the [baseline methodology and limitations](docs/benchmarks/stt_vivos_baseline.md) and the
+[VAD and chunking comparison](docs/benchmarks/stt_vad_comparison.md). The VIVOS benchmark uses
+clean read speech, so it is a reproducible integration baseline rather than a measure of real
+meeting transcription accuracy.
+
+To run an evaluation, prepare a manifest and audio dataset as described in
+[the dataset guide](backend/benchmarks/datasets/stt_baseline/README.md), then run from `backend/`:
+
+```powershell
+python scripts/evaluate_stt.py `
+  --manifest benchmarks/datasets/stt_baseline/manifest_vivos_100_seed42.jsonl `
+  --model-size small `
+  --device cuda `
+  --compute-type float16 `
+  --language vi `
+  --beam-size 5 `
+  --dataset-version <dataset-version> `
+  --output-dir artifacts/evaluation
+```
+
+No evaluation audio or reference transcripts are bundled with the repository.
+
+## Project Structure
+
+```text
+vietmeet-ai/
+├── backend/
+│   ├── src/vietmeet/api/       # FastAPI application, routes, schemas, and database models
+│   ├── src/vietmeet/audio/     # Upload validation and FFmpeg preprocessing
+│   ├── src/vietmeet/stt/       # Queue, worker, Whisper integration, chunking, persistence
+│   ├── src/vietmeet/evaluation/ # Offline STT evaluation utilities
+│   ├── migrations/             # Alembic database revisions
+│   ├── scripts/                # Worker and evaluation command-line entry points
+│   └── tests/                  # Unit and integration tests
+├── frontend/
+│   └── src/                    # React workspace, hooks, API client, and feature components
+├── docs/                       # Architecture, benchmark, API, guide, and roadmap documents
+├── storage/                    # Local private audio storage mounts (development)
+├── docker-compose.yml          # CPU Compose stack
+├── docker-compose.gpu.yml      # Optional GPU worker override
+└── .env.example                # Local configuration template
+```
+
+## Roadmap
+
+The product roadmap documents the next stages for VietMeet AI. The most relevant planned
+directions are:
+
+- Add user accounts, ownership, and authorization for multi-user workspaces.
+- Move local audio artifacts toward object storage, quotas, and configurable retention policies.
+- Extend job operations with scheduled retries, dead-letter handling, worker health, and broader
+  deployment observability.
+- Add speaker diarization and speaker-aware transcript review.
+- Build transcript-grounded summaries, action items, semantic search, and meeting Q&A with source
+  references.
+
+See the detailed [product roadmap](docs/roadmap/VIETMEET_PRODUCT_ROADMAP.md).
+
+## Known Limitations
+
+- The current stack is intended for local, single-node use and its Compose ports bind to loopback
+  interfaces by default.
+- The workspace has no authentication or multi-user authorization layer; do not expose an
+  unauthenticated instance to untrusted networks.
+- Uploaded originals and normalized audio use local filesystem storage in the default setup.
+- The worker deliberately owns one model and processes one claimed job at a time; speaker
+  diarization, live transcription, summaries, and action items are not part of the current scope.
+
+<!-- Add contributing guidance when a contribution workflow is defined. -->
+<!-- Add license information when the project owner selects a license. -->

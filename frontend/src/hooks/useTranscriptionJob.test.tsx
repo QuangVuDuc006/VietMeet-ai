@@ -58,10 +58,14 @@ const completedTranscript: TranscriptResponse = {
   model: "small",
   segments: [
     {
+      id: "segment-1",
       sequence_number: 1,
       start_time: 0,
       end_time: 1.5,
       text: "Xin chào.",
+      original_text: "Xin chào.",
+      is_edited: false,
+      updated_at: "2026-07-30T09:00:00Z",
     },
   ],
 };
